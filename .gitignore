@@ -5,3 +5,4 @@ tmp_clips/
 *.mp4
 *.log
 .DS_Store
+.firebaserc

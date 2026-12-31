@@ -12,8 +12,13 @@
   ];
   const GEMINI_4_FAMILY = new Set(['gemini-helium', 'gemini-4-hydrogen']);
 
-  // Detect static hosting (e.g. GitHub Pages) to avoid unnecessary /api probes
+  // Live Cloud Run backend URL (so GitHub Pages visitors don't need an API key)
+  const DEFAULT_BACKEND_URL = 'https://corteai-350488177332.us-west2.run.app';
+
+  // Detect static hosting (e.g. GitHub Pages)
   const IS_STATIC_HOST = /\.github\.io$/i.test(location.hostname) || location.protocol === 'file:';
+  const API_BASE = IS_STATIC_HOST ? DEFAULT_BACKEND_URL.replace(/\/+$/, '') : '';
+  const apiUrl = (path) => `${API_BASE}${path}`;
 
   // Verified Creative Commons public video (Big Buck Bunny 10:34) for UI preview
   const DEMO_VIDEO = {
@@ -394,7 +399,7 @@
     if (state.apiKey) {
       els.keyStatusLabel.textContent = state.model.replace('gemini-', 'Gemini ');
     } else if (state.hasServerGeminiKey) {
-      els.keyStatusLabel.textContent = 'API conectada';
+      els.keyStatusLabel.textContent = 'IA lista · Sin clave';
     } else {
       els.keyStatusLabel.textContent = 'API Key gratis';
     }
@@ -656,9 +661,9 @@ Reglas estrictas:
     throw new Error(`No se pudo analizar el enlace directamente: ${msg}`);
   }
 
-  // Backend capabilities probe (skipped on GitHub Pages)
+  // Backend capabilities probe (uses Cloud Run backend on GitHub Pages when configured)
   async function loadCapabilities() {
-    if (IS_STATIC_HOST) {
+    if (IS_STATIC_HOST && !API_BASE) {
       state.hasBackend = false;
       state.canCutMp4 = false;
       updateKeyIndicator();
@@ -666,7 +671,7 @@ Reglas estrictas:
       return;
     }
     try {
-      const res = await fetch('/api/capabilities', { signal: AbortSignal.timeout(2500) });
+      const res = await fetch(apiUrl('/api/capabilities'), { signal: AbortSignal.timeout(8000) });
       if (!res.ok) throw new Error('no backend');
       const data = await res.json();
       state.hasBackend = true;
@@ -714,7 +719,7 @@ Reglas estrictas:
     metaDebounce = setTimeout(async () => {
       try {
         if (state.hasBackend) {
-          const res = await fetch(`/api/metadata?url=${encodeURIComponent(canonical)}`);
+          const res = await fetch(apiUrl(`/api/metadata?url=${encodeURIComponent(canonical)}`));
           if (res.ok) {
             const meta = await res.json();
             if (meta.videoId !== extractYouTubeId(els.urlInput.value)) return;
@@ -1143,7 +1148,7 @@ Reglas estrictas:
     try {
       let data;
       if (state.hasBackend) {
-        const res = await fetch('/api/analyze', {
+        const res = await fetch(apiUrl('/api/analyze'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1203,7 +1208,7 @@ Reglas estrictas:
     els.btnDownloadMp4Label.textContent = 'Cortando MP4...';
     showToast('Descargando segmento real desde YouTube...');
     try {
-      const res = await fetch('/api/cut-clip', {
+      const res = await fetch(apiUrl('/api/cut-clip'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
