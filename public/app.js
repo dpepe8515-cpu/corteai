@@ -25,7 +25,7 @@
     videoId: 'aqz-KE-bpKQ',
     videoTitle: 'Big Buck Bunny 60fps 4K (Vista previa de demostración)',
     videoDurationSeconds: 634,
-    summary: 'Ejemplo ilustrativo sobre un video real público de YouTube para probar el reproductor de clips, los recortes y la exportación antes de conectar tu API Key gratuita.',
+    summary: 'Ejemplo ilustrativo sobre un video real público de YouTube para probar el reproductor de clips, el recorte fino y la descarga individual en MP4.',
     isDemo: true,
     clips: [
       {
@@ -696,13 +696,13 @@ Reglas estrictas:
   function updateMp4StatusBanner() {
     if (state.canCutMp4) {
       els.mp4StatusBanner.classList.add('ok');
-      els.mp4StatusTitle.textContent = 'Corte directo de MP4 activo (yt-dlp + ffmpeg detectados)';
-      els.mp4StatusDesc.textContent = 'Puedes descargar cada clip real en formato .mp4 directamente desde el botón de la interfaz.';
+      els.mp4StatusTitle.textContent = 'Descarga directa de MP4 activa (sin ZIP)';
+      els.mp4StatusDesc.textContent = 'Puedes descargar cada video .mp4 por separado directamente desde la web o bajar los 10 MP4 automáticamente al terminar.';
       els.btnDownloadMp4Label.textContent = 'Descargar MP4 real';
     } else {
       els.mp4StatusBanner.classList.remove('ok');
-      els.mp4StatusTitle.textContent = 'Descarga tus clips reales en MP4 desde tu PC en 1 paso';
-      els.mp4StatusDesc.textContent = 'Copia el comando de abajo o descarga el script (.sh para Mac/Linux o .bat para Windows). Usa yt-dlp + ffmpeg para bajar y cortar exactamente estos fragmentos reales de YouTube en HD.';
+      els.mp4StatusTitle.textContent = 'Descarga de los 10 MP4 reales por separado (sin ZIP)';
+      els.mp4StatusDesc.textContent = 'YouTube bloquea las descargas desde servidores en la nube (verificación anti-bot). Descarga el script directo para tu sistema (.bat en Windows o .sh en Mac/Linux) o abre INICIAR_WINDOWS.bat / INICIAR_MAC_LINUX.sh en tu PC para bajar los 10 MP4 directo desde el navegador.';
       els.btnDownloadMp4Label.textContent = 'Descargar MP4 real';
     }
   }
@@ -1109,139 +1109,6 @@ Reglas estrictas:
     return lines.join('\n');
   }
 
-  // Zero-dependency CRC32 + STORE ZIP writer (works on Cloud Run, GitHub Pages, and offline)
-  const CRC_TABLE = (() => {
-    const t = new Uint32Array(256);
-    for (let i = 0; i < 256; i += 1) {
-      let c = i;
-      for (let k = 0; k < 8; k += 1) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
-      t[i] = c >>> 0;
-    }
-    return t;
-  })();
-
-  function crc32(bytes) {
-    let c = 0xFFFFFFFF;
-    for (let i = 0; i < bytes.length; i += 1) c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
-    return (c ^ 0xFFFFFFFF) >>> 0;
-  }
-
-  function buildZipBlob(files) {
-    const enc = new TextEncoder();
-    const localParts = [];
-    const centralParts = [];
-    let offset = 0;
-
-    for (const file of files) {
-      const nameBytes = enc.encode(file.name);
-      const dataBytes = file.bytes || enc.encode(file.content || '');
-      const crc = crc32(dataBytes);
-      const size = dataBytes.length;
-
-      // Local file header (30 bytes + name)
-      const localHeader = new ArrayBuffer(30 + nameBytes.length);
-      const lv = new DataView(localHeader);
-      lv.setUint32(0, 0x04034B50, true);
-      lv.setUint16(4, 20, true);
-      lv.setUint16(6, 0x0800, true); // UTF-8
-      lv.setUint16(8, 0, true); // STORE
-      lv.setUint16(10, 0, true);
-      lv.setUint16(12, 0, true);
-      lv.setUint32(14, crc, true);
-      lv.setUint32(18, size, true);
-      lv.setUint32(22, size, true);
-      lv.setUint16(26, nameBytes.length, true);
-      lv.setUint16(28, 0, true);
-      new Uint8Array(localHeader, 30).set(nameBytes);
-
-      localParts.push(new Uint8Array(localHeader), dataBytes);
-
-      // Central directory header (46 bytes + name)
-      const centralHeader = new ArrayBuffer(46 + nameBytes.length);
-      const cv = new DataView(centralHeader);
-      cv.setUint32(0, 0x02014B50, true);
-      cv.setUint16(4, 20, true);
-      cv.setUint16(6, 20, true);
-      cv.setUint16(8, 0x0800, true);
-      cv.setUint16(10, 0, true);
-      cv.setUint16(12, 0, true);
-      cv.setUint16(14, 0, true);
-      cv.setUint32(16, crc, true);
-      cv.setUint32(20, size, true);
-      cv.setUint32(24, size, true);
-      cv.setUint16(28, nameBytes.length, true);
-      cv.setUint16(30, 0, true);
-      cv.setUint16(32, 0, true);
-      cv.setUint16(34, 0, true);
-      cv.setUint16(36, 0, true);
-      cv.setUint32(38, 0, true);
-      cv.setUint32(42, offset, true);
-      new Uint8Array(centralHeader, 46).set(nameBytes);
-      centralParts.push(new Uint8Array(centralHeader));
-
-      offset += 30 + nameBytes.length + size;
-    }
-
-    const centralSize = centralParts.reduce((s, p) => s + p.length, 0);
-    const eocd = new ArrayBuffer(22);
-    const ev = new DataView(eocd);
-    ev.setUint32(0, 0x06054B50, true);
-    ev.setUint16(4, 0, true);
-    ev.setUint16(6, 0, true);
-    ev.setUint16(8, files.length, true);
-    ev.setUint16(10, files.length, true);
-    ev.setUint32(12, centralSize, true);
-    ev.setUint32(16, offset, true);
-    ev.setUint16(20, 0, true);
-
-    return new Blob([...localParts, ...centralParts, new Uint8Array(eocd)], { type: 'application/zip' });
-  }
-
-  function buildStandaloneClipHtml(clip, idx) {
-    const start = clip.startSeconds;
-    const end = clip.endSeconds;
-    const num = String(idx + 1).padStart(2, '0');
-    const safeTitle = escapeHtml(clip.title);
-    const safeHook = escapeHtml(clip.hook || '');
-    const safeCaption = escapeHtml(clip.caption || clip.title);
-    const tags = (clip.hashtags || []).map(escapeHtml).join(' ');
-    const ytLink = `https://youtu.be/${state.videoId}?t=${start}`;
-    return `<!DOCTYPE html>
-<html lang="es">
-<head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Clip ${num} — ${safeTitle}</title>
-<style>
-  body{margin:0;background:#0c0d0f;color:#f4f3ef;font-family:system-ui,-apple-system,sans-serif;padding:24px;display:flex;justify-content:center}
-  main{max-width:860px;width:100%}
-  .badge{display:inline-block;background:#ff4d2e;color:#fff;font-weight:700;font-size:12px;padding:4px 10px;border-radius:5px;margin-bottom:10px}
-  h1{margin:0 0 12px;font-size:24px;line-height:1.2}
-  .frame{position:relative;aspect-ratio:16/9;background:#000;border-radius:12px;overflow:hidden;border:1px solid rgba(255,255,255,.14)}
-  iframe{width:100%;height:100%;border:0}
-  .card{margin-top:16px;padding:16px;background:#14161a;border:1px solid rgba(255,255,255,.08);border-radius:10px;line-height:1.5}
-  .muted{color:#9c9ea6;font-size:13px;text-transform:uppercase;letter-spacing:.05em;margin:0 0 4px}
-  a{display:inline-block;margin-top:14px;background:#ff4d2e;color:#fff;text-decoration:none;font-weight:600;padding:10px 16px;border-radius:8px}
-</style>
-</head>
-<body>
-<main>
-  <span class="badge">CLIP ${num} · ${clip.startTime} – ${clip.endTime} (${end - start}s)</span>
-  <h1>${safeTitle}</h1>
-  <div class="frame">
-    <iframe src="https://www.youtube.com/embed/${state.videoId}?start=${start}&end=${end}&rel=0&playsinline=1" allowfullscreen allow="autoplay; encrypted-media"></iframe>
-  </div>
-  <div class="card">
-    ${safeHook ? `<p class="muted">Gancho</p><p>${safeHook}</p>` : ''}
-    <p class="muted">Caption para redes</p>
-    <p>${safeCaption}<br><small style="color:#8ab4ff">${tags}</small></p>
-    <a href="${ytLink}" target="_blank" rel="noopener">Abrir en YouTube (${clip.startTime}) ↗</a>
-  </div>
-</main>
-</body>
-</html>`;
-  }
-
   let isBatchDownloading = false;
   async function downloadAllClips(autoTriggered = false) {
     const clips = getSelectedClipsForExport();
@@ -1253,12 +1120,12 @@ Reglas estrictas:
     els.dlProgressFill.style.width = '5%';
 
     try {
-      // If local backend has yt-dlp + ffmpeg, download REAL .mp4 files one by one automatically!
+      // When local backend has yt-dlp + ffmpeg, download each REAL .mp4 clip separately (NO ZIP!)
       if (state.canCutMp4) {
         let done = 0;
         for (let i = 0; i < clips.length; i += 1) {
           const clip = clips[i];
-          els.dlProgressText.textContent = `Descargando MP4 real ${i + 1} de ${clips.length}: ${clip.title}`;
+          els.dlProgressText.textContent = `Descargando MP4 ${i + 1} de ${clips.length}: ${clip.title}`;
           els.dlProgressFill.style.width = `${Math.round((i / clips.length) * 100)}%`;
           try {
             const res = await fetch(apiUrl('/api/cut-clip'), {
@@ -1284,96 +1151,42 @@ Reglas estrictas:
             setTimeout(() => URL.revokeObjectURL(dlUrl), 3000);
             done += 1;
           } catch {
-            // Continue with next clip
+            // Keep going for the remaining clips
           }
           await new Promise((r) => setTimeout(r, 350));
         }
         els.dlProgressFill.style.width = '100%';
-        els.dlProgressText.textContent = done
-          ? `¡Listo! Se descargaron ${done} de ${clips.length} videos MP4.`
-          : 'No se pudo bajar los MP4 desde este servidor. Generando paquete ZIP...';
         if (done > 0) {
+          els.dlProgressText.textContent = `¡Listo! Se descargaron ${done} videos MP4 por separado (sin ZIP).`;
           showToast(`${done} archivos MP4 descargados`);
           return;
         }
       }
 
-      // Instant automatic ZIP bundle with all 10 individual real clip players + 1-click MP4 cutters
-      els.dlProgressText.textContent = `Empaquetando los ${clips.length} archivos en ZIP...`;
-      els.dlProgressFill.style.width = '45%';
-
-      const files = [];
-      clips.forEach((c, idx) => {
-        const num = String(idx + 1).padStart(2, '0');
-        files.push({
-          name: `clips/${num}_${slugify(c.title)}.html`,
-          content: buildStandaloneClipHtml(c, idx)
-        });
-      });
-
-      const chapters = [...clips]
-        .sort((a, b) => a.startSeconds - b.startSeconds)
-        .map((c) => `${c.startTime} ${c.title} (${c.endTime})`)
-        .join('\n');
-      const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-      const csvHeader = ['N°', 'Título', 'Inicio', 'Fin', 'Duración (s)', 'Categoría', 'Puntaje', 'Gancho', 'Caption', 'Hashtags', 'Link'].join(',');
-      const csvRows = clips.map((c, i) => [
-        i + 1, c.title, c.startTime, c.endTime, c.endSeconds - c.startSeconds,
-        c.category, c.viralScore, c.hook, c.caption, (c.hashtags || []).join(' '),
-        `https://youtu.be/${state.videoId}?t=${c.startSeconds}`
-      ].map(esc).join(','));
-
-      files.push({ name: 'DESCARGAR_MP4_WINDOWS.bat', content: generateBatchScript('bat') });
-      files.push({ name: 'DESCARGAR_MP4_MAC_LINUX.sh', content: generateBatchScript('sh') });
-      files.push({ name: 'capitulos_youtube.txt', content: chapters });
-      files.push({ name: 'clips_redes.csv', content: [csvHeader, ...csvRows].join('\n') });
-      files.push({
-        name: 'clips_datos.json',
-        content: JSON.stringify({
-          videoId: state.videoId,
-          videoUrl: state.canonicalUrl,
-          videoTitle: state.videoTitle,
-          summary: state.summary,
-          clips
-        }, null, 2)
-      });
-      files.push({
-        name: 'LEEME.txt',
-        content: [
-          `CorteAI - ${clips.length} clips reales de: ${state.videoTitle}`,
-          `Video original: ${state.canonicalUrl}`,
-          '',
-          '1. Carpeta "clips/": abre cualquiera de los archivos .html para ver ese fragmento real de YouTube al instante.',
-          '2. Para obtener los archivos .mp4 en HD en tu computadora:',
-          '   - Windows: doble clic en DESCARGAR_MP4_WINDOWS.bat (requiere yt-dlp y ffmpeg instalados).',
-          '   - Mac/Linux: ejecuta "bash DESCARGAR_MP4_MAC_LINUX.sh".',
-          '3. capitulos_youtube.txt y clips_redes.csv traen los tiempos, ganchos, captions y hashtags listos.',
-          ''
-        ].join('\n')
-      });
-
-      const zipBlob = buildZipBlob(files);
-      const url = URL.createObjectURL(zipBlob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `corteai_${clips.length}_archivos_${state.videoId}.zip`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      // On cloud hosts, YouTube blocks datacenter downloads (anti-bot check).
+      // Download a single direct OS script (NO ZIP) that saves all 10 individual real .mp4 files on the user's PC.
+      const isWindows = /Win/i.test(navigator.userAgent || '');
+      const shell = isWindows ? 'bat' : 'sh';
+      const filename = isWindows
+        ? `descargar_${clips.length}_mp4_${state.videoId}.bat`
+        : `descargar_${clips.length}_mp4_${state.videoId}.sh`;
+      const mime = isWindows ? 'application/x-bat' : 'text/x-shellscript';
+      downloadFile(filename, generateBatchScript(shell), mime);
 
       els.dlProgressFill.style.width = '100%';
-      els.dlProgressText.textContent = `¡Descarga lista! (${clips.length} archivos + scripts MP4)`;
+      els.dlProgressText.textContent = isWindows
+        ? `Script descargado (${filename}): doble clic para bajar los ${clips.length} MP4 reales sin ZIP.`
+        : `Script descargado (${filename}): ejecuta "bash ${filename}" para bajar los ${clips.length} MP4 reales sin ZIP.`;
       showToast(autoTriggered
-        ? `¡Listo! Se descargaron los ${clips.length} archivos automáticamente`
-        : `Paquete de ${clips.length} archivos descargado`);
+        ? `YouTube bloquea descargas desde la nube: se bajó el script para obtener los ${clips.length} MP4`
+        : `Script directo descargado (crea los ${clips.length} MP4 por separado)`);
     } finally {
       isBatchDownloading = false;
       els.btnDownloadAll.disabled = false;
       els.btnTopDownloadAll.disabled = false;
       setTimeout(() => {
         els.dlProgressBox.hidden = true;
-      }, 4500);
+      }, 6500);
     }
   }
 
