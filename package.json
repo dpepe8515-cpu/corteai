@@ -1,0 +1,16 @@
+{
+  "name": "corteai-youtube-clipper",
+  "version": "1.0.0",
+  "description": "Extrae los 10 mejores clips reales de cualquier video de YouTube usando la API gratuita de Google Gemini.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

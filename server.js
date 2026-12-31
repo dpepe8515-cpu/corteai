@@ -1,0 +1,669 @@
+const express = require('express');
+const path = require('path');
+const fs = require('fs');
+const os = require('os');
+const crypto = require('crypto');
+const { execFile } = require('child_process');
+const { promisify } = require('util');
+
+const execFileAsync = promisify(execFile);
+
+const app = express();
+const PORT = parseInt(process.env.PORT || '8080', 10);
+const HOST = process.env.K_SERVICE ? '0.0.0.0' : '127.0.0.1';
+
+app.use(express.json({ limit: '2mb' }));
+app.use(express.static(path.join(__dirname, 'public')));
+
+// Supported free-tier Gemini models (Dec 2026)
+const FREE_MODELS = [
+  { id: 'gemini-helium', label: 'Gemini Helium (Recomendado · Gratis)', tier: 'free' },
+  { id: 'gemini-4-hydrogen', label: 'Gemini Hydrogen (Rápido · Gratis)', tier: 'free' },
+  { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (Gratis)', tier: 'free' },
+  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (Ultra ligero · Gratis)', tier: 'free' }
+];
+
+// Models where thinkingLevel='minimal' is rejected by the API
+const NO_MINIMAL_THINKING = new Set(['gemini-4-hydrogen', 'gemini-3.8-flash']);
+
+// Models that support explicit thinkingLevel vs legacy config
+const GEMINI_4_FAMILY = new Set(['gemini-helium', 'gemini-4-hydrogen']);
+
+// Cache local tool detection
+let toolCaps = {
+  ytdlp: false,
+  ffmpeg: false,
+  checkedAt: 0,
+  ytdlpVersion: null,
+  ffmpegVersion: null
+};
+
+async function checkBinary(cmd, args = ['--version']) {
+  try {
+    const { stdout } = await execFileAsync(cmd, args, { timeout: 5000 });
+    return { available: true, version: (stdout || '').split('\n')[0].trim().slice(0, 80) };
+  } catch {
+    return { available: false, version: null };
+  }
+}
+
+async function detectCapabilities(force = false) {
+  const now = Date.now();
+  if (!force && toolCaps.checkedAt && now - toolCaps.checkedAt < 60_000) {
+    return toolCaps;
+  }
+  const [ytdlp, ffmpeg] = await Promise.all([
+    checkBinary('yt-dlp', ['--version']),
+    checkBinary('ffmpeg', ['-version'])
+  ]);
+  toolCaps = {
+    ytdlp: ytdlp.available,
+    ffmpeg: ffmpeg.available,
+    ytdlpVersion: ytdlp.version,
+    ffmpegVersion: ffmpeg.version,
+    checkedAt: now
+  };
+  return toolCaps;
+}
+
+function extractYouTubeId(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  // Plain 11-char ID
+  if (/^[a-zA-Z0-9_-]{11}$/.test(trimmed)) return trimmed;
+  try {
+    const url = new URL(trimmed.startsWith('http') ? trimmed : `https://${trimmed}`);
+    const host = url.hostname.replace(/^www\./, '').toLowerCase();
+    if (host === 'youtu.be') {
+      const id = url.pathname.split('/').filter(Boolean)[0];
+      return id && /^[a-zA-Z0-9_-]{11}$/.test(id) ? id : null;
+    }
+    if (host === 'youtube.com' || host === 'm.youtube.com' || host === 'music.youtube.com' || host === 'youtube-nocookie.com') {
+      const v = url.searchParams.get('v');
+      if (v && /^[a-zA-Z0-9_-]{11}$/.test(v)) return v;
+      const parts = url.pathname.split('/').filter(Boolean);
+      const markers = ['shorts', 'embed', 'live', 'v', 'clip'];
+      for (const m of markers) {
+        const idx = parts.indexOf(m);
+        if (idx !== -1 && parts[idx + 1] && /^[a-zA-Z0-9_-]{11}$/.test(parts[idx + 1])) {
+          return parts[idx + 1];
+        }
+      }
+    }
+  } catch {
+    // Fallback regex
+    const match = trimmed.match(/(?:v=|youtu\.be\/|shorts\/|embed\/|live\/)([a-zA-Z0-9_-]{11})/);
+    if (match) return match[1];
+  }
+  return null;
+}
+
+function parseTimestampToSeconds(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return Math.max(0, Math.round(value));
+  if (typeof value !== 'string') return 0;
+  const clean = value.trim().replace(/[^\d:.,]/g, '').replace(',', '.');
+  if (!clean) return 0;
+  if (!clean.includes(':')) {
+    const n = parseFloat(clean);
+    return Number.isFinite(n) ? Math.max(0, Math.round(n)) : 0;
+  }
+  const parts = clean.split(':').map((p) => parseFloat(p));
+  if (parts.some((n) => !Number.isFinite(n))) return 0;
+  if (parts.length === 3) return Math.max(0, Math.round(parts[0] * 3600 + parts[1] * 60 + parts[2]));
+  if (parts.length === 2) return Math.max(0, Math.round(parts[0] * 60 + parts[1]));
+  return 0;
+}
+
+function formatTime(totalSeconds) {
+  const s = Math.max(0, Math.round(totalSeconds || 0));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = s % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function formatFfmpegTime(totalSeconds) {
+  const s = Math.max(0, Math.round(totalSeconds || 0));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = s % 60;
+  return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function sanitizeFileSlug(name) {
+  return String(name || 'clip')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48) || 'clip';
+}
+
+function buildClipsPrompt({ clipCount, durationRange, focus, language, customInstructions }) {
+  const focusMap = {
+    viral: 'los momentos más virales, impactantes, memorables o con mayor retención para TikTok, Reels y YouTube Shorts',
+    value: 'los mejores consejos prácticos, aprendizajes claros, pasos accionables y explicaciones de alto valor',
+    humor: 'los momentos más divertidos, reacciones espontáneas, anécdotas entretenidas y chistes',
+    quotes: 'las frases más contundentes, reflexiones profundas, opiniones fuertes o citas memorables',
+    balanced: 'una selección variada cubriendo los momentos más interesantes de todo el video de principio a fin'
+  };
+  const focusDesc = focusMap[focus] || focusMap.viral;
+
+  const durationMap = {
+    short: 'entre 15 y 45 segundos cada uno',
+    medium: 'entre 30 y 60 segundos cada uno',
+    long: 'entre 60 y 90 segundos cada uno',
+    auto: 'la duración natural que mejor funcione para cada momento (normalmente entre 20 y 75 segundos)'
+  };
+  const durationDesc = durationMap[durationRange] || durationMap.medium;
+
+  const langLabel = language === 'en' ? 'inglés' : 'español';
+
+  return `Analiza el video completo de YouTube adjunto (audio, voz, tono, cambios visuales y contenido real).
+Tu trabajo es seleccionar exactamente ${clipCount} clips REALES extraídos del propio video, priorizando ${focusDesc}.
+
+Reglas estrictas:
+1. Cada clip debe empezar y terminar en un momento natural (donde inicia una idea/escena y donde cierra), con duración ${durationDesc}.
+2. NO inventes marcas de tiempo que superen la duración real del video. Verifica cuidadosamente el tiempo exacto en formato MM:SS (o HH:MM:SS si el video dura 1 hora o más) y en segundos enteros exactos.
+3. No superpongas clips idénticos; cubre partes distintas e interesantes a lo largo del video.
+4. Escribe los títulos, ganchos, explicaciones, citas y captions en ${langLabel}.
+5. Asigna un puntaje de potencial viral/interés (viralScore) realista entre 65 y 99.
+6. En "quote", incluye una frase breve o resumen fiel de lo que realmente se dice o sucede en ese fragmento.
+7. En "category", usa una sola etiqueta corta (ej: "Gancho", "Consejo", "Momento clave", "Humor", "Reacción", "Polémica", "Historia", "Dato clave").
+8. Devuelve el "videoDurationSeconds" estimado real del video completo.${customInstructions ? `\nInstrucción adicional del usuario: ${customInstructions}` : ''}`;
+}
+
+function getResponseSchema() {
+  return {
+    type: 'OBJECT',
+    properties: {
+      videoTitle: { type: 'STRING', description: 'Título o tema principal detectado del video' },
+      videoDurationSeconds: { type: 'INTEGER', description: 'Duración total aproximada del video en segundos' },
+      summary: { type: 'STRING', description: 'Resumen conciso del video en 1-2 oraciones' },
+      clips: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            title: { type: 'STRING', description: 'Título llamativo del clip (máx 65 caracteres)' },
+            startTime: { type: 'STRING', description: 'Tiempo inicial en formato MM:SS o HH:MM:SS' },
+            endTime: { type: 'STRING', description: 'Tiempo final en formato MM:SS o HH:MM:SS' },
+            startSeconds: { type: 'INTEGER', description: 'Segundo exacto de inicio' },
+            endSeconds: { type: 'INTEGER', description: 'Segundo exacto de finalización' },
+            hook: { type: 'STRING', description: 'Frase gancho corta para abrir el clip en redes' },
+            reason: { type: 'STRING', description: 'Por qué esta parte es interesante o viral' },
+            quote: { type: 'STRING', description: 'Frase textual o resumen fiel de lo que ocurre en este segmento' },
+            category: { type: 'STRING', description: 'Etiqueta corta de categoría' },
+            viralScore: { type: 'INTEGER', description: 'Puntuación de 1 a 100 según potencial de retención' },
+            caption: { type: 'STRING', description: 'Texto listo para publicar el clip' },
+            hashtags: {
+              type: 'ARRAY',
+              items: { type: 'STRING' },
+              description: '3 a 5 hashtags relevantes'
+            }
+          },
+          required: ['title', 'startTime', 'endTime', 'startSeconds', 'endSeconds', 'hook', 'reason', 'category', 'viralScore', 'caption', 'hashtags']
+        }
+      }
+    },
+    required: ['videoTitle', 'videoDurationSeconds', 'summary', 'clips']
+  };
+}
+
+function normalizeClipsResult(parsed, videoId) {
+  const rawClips = Array.isArray(parsed?.clips) ? parsed.clips : [];
+  let maxEnd = Number(parsed?.videoDurationSeconds) || 0;
+
+  const clips = rawClips.map((c, idx) => {
+    const startSec = Number.isFinite(Number(c.startSeconds)) && Number(c.startSeconds) >= 0
+      ? Math.round(Number(c.startSeconds))
+      : parseTimestampToSeconds(c.startTime);
+    let endSec = Number.isFinite(Number(c.endSeconds)) && Number(c.endSeconds) > startSec
+      ? Math.round(Number(c.endSeconds))
+      : parseTimestampToSeconds(c.endTime);
+    if (endSec <= startSec) endSec = startSec + 30;
+    if (endSec > maxEnd) maxEnd = endSec;
+    const score = Math.min(100, Math.max(1, Math.round(Number(c.viralScore) || 80)));
+    const hashtags = Array.isArray(c.hashtags)
+      ? c.hashtags.map((h) => (String(h).startsWith('#') ? String(h) : `#${String(h).replace(/\s+/g, '')}`)).slice(0, 6)
+      : [];
+    return {
+      id: `clip-${idx + 1}`,
+      rank: idx + 1,
+      title: String(c.title || `Clip ${idx + 1}`).trim(),
+      startSeconds: startSec,
+      endSeconds: endSec,
+      startTime: formatTime(startSec),
+      endTime: formatTime(endSec),
+      durationSeconds: endSec - startSec,
+      hook: String(c.hook || '').trim(),
+      reason: String(c.reason || '').trim(),
+      quote: String(c.quote || '').trim(),
+      category: String(c.category || 'Destacado').trim(),
+      viralScore: score,
+      caption: String(c.caption || c.title || '').trim(),
+      hashtags,
+      youtubeUrl: `https://youtu.be/${videoId}?t=${startSec}`
+    };
+  });
+
+  // Sort default ranking order cleanly while preserving original order if tied
+  const byScore = [...clips].sort((a, b) => b.viralScore - a.viralScore);
+  byScore.forEach((clip, i) => {
+    clip.rank = i + 1;
+  });
+
+  return {
+    videoId,
+    videoTitle: String(parsed?.videoTitle || '').trim(),
+    videoDurationSeconds: maxEnd,
+    summary: String(parsed?.summary || '').trim(),
+    clips
+  };
+}
+
+// Routes
+app.get('/api/capabilities', async (_req, res) => {
+  const caps = await detectCapabilities(false);
+  res.json({
+    ok: true,
+    hasServerGeminiKey: Boolean(process.env.GEMINI_API_KEY),
+    canCutMp4: caps.ytdlp && caps.ffmpeg,
+    ytdlp: caps.ytdlp,
+    ffmpeg: caps.ffmpeg,
+    ytdlpVersion: caps.ytdlpVersion,
+    ffmpegVersion: caps.ffmpegVersion,
+    models: FREE_MODELS
+  });
+});
+
+app.get('/api/metadata', async (req, res) => {
+  const videoId = extractYouTubeId(req.query.url || '');
+  if (!videoId) {
+    return res.status(400).json({ error: 'Enlace de YouTube no válido.' });
+  }
+  const canonicalUrl = `https://www.youtube.com/watch?v=${videoId}`;
+  try {
+    const oembedRes = await fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`, {
+      signal: AbortSignal.timeout(7000)
+    });
+    if (!oembedRes.ok) {
+      return res.json({
+        videoId,
+        canonicalUrl,
+        title: null,
+        author: null,
+        thumbnailUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+        thumbnailMaxUrl: `https://i.ytimg.com/vi/${videoId}/maxresdefault.jpg`
+      });
+    }
+    const data = await oembedRes.json();
+    res.json({
+      videoId,
+      canonicalUrl,
+      title: data.title || null,
+      author: data.author_name || null,
+      authorUrl: data.author_url || null,
+      thumbnailUrl: data.thumbnail_url || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+      thumbnailMaxUrl: `https://i.ytimg.com/vi/${videoId}/maxresdefault.jpg`
+    });
+  } catch {
+    res.json({
+      videoId,
+      canonicalUrl,
+      title: null,
+      author: null,
+      thumbnailUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+      thumbnailMaxUrl: `https://i.ytimg.com/vi/${videoId}/maxresdefault.jpg`
+    });
+  }
+});
+
+async function fetchYouTubeCaptions(videoId) {
+  try {
+    const watchRes = await fetch(`https://www.youtube.com/watch?v=${videoId}`, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+        'Accept-Language': 'es-ES,es;q=0.9,en;q=0.8'
+      },
+      signal: AbortSignal.timeout(12_000)
+    });
+    if (!watchRes.ok) return null;
+    const html = await watchRes.text();
+    const match = html.match(/"captions":\s*(\{[\s\S]*?"captionTracks":\s*\[[\s\S]*?\]\s*[\s\S]*?\})\s*,\s*"videoDetails"/);
+    if (!match) return null;
+    let captionsObj;
+    try {
+      captionsObj = JSON.parse(match[1]);
+    } catch {
+      return null;
+    }
+    const tracks = captionsObj?.playerCaptionsTracklistRenderer?.captionTracks;
+    if (!Array.isArray(tracks) || !tracks.length) return null;
+    const preferred = tracks.find((t) => /^es/i.test(t.languageCode))
+      || tracks.find((t) => /^en/i.test(t.languageCode))
+      || tracks[0];
+    if (!preferred?.baseUrl) return null;
+    const capUrl = preferred.baseUrl.includes('fmt=') ? preferred.baseUrl : `${preferred.baseUrl}&fmt=json3`;
+    const capRes = await fetch(capUrl, { signal: AbortSignal.timeout(12_000) });
+    if (!capRes.ok) return null;
+    const capData = await capRes.json();
+    const events = Array.isArray(capData?.events) ? capData.events : [];
+    const lines = [];
+    for (const ev of events) {
+      if (!Array.isArray(ev.segs)) continue;
+      const text = ev.segs.map((s) => s.utf8 || '').join('').replace(/\s+/g, ' ').trim();
+      if (!text) continue;
+      const sec = Math.floor((Number(ev.tStartMs) || 0) / 1000);
+      lines.push(`${formatTime(sec)} ${text}`);
+    }
+    return lines.length >= 3 ? lines.join('\n').slice(0, 120_000) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function callGeminiOnce({ apiKey, model, parts, useThinking = true, useSchema = true }) {
+  const generationConfig = {};
+  if (useSchema) {
+    generationConfig.responseMimeType = 'application/json';
+    generationConfig.responseSchema = getResponseSchema();
+  }
+  if (useThinking && GEMINI_4_FAMILY.has(model)) {
+    generationConfig.thinkingConfig = { thinkingLevel: 'LOW' };
+  }
+
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const apiRes = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': apiKey
+    },
+    body: JSON.stringify({
+      contents: [{ role: 'user', parts }],
+      generationConfig
+    }),
+    signal: AbortSignal.timeout(160_000)
+  });
+
+  const rawText = await apiRes.text();
+  let json = null;
+  try { json = JSON.parse(rawText); } catch { /* noop */ }
+
+  if (!apiRes.ok) {
+    const apiMsg = json?.error?.message || rawText.slice(0, 300) || `HTTP ${apiRes.status}`;
+    const err = new Error(apiMsg);
+    err.status = apiRes.status;
+    err.apiMsg = apiMsg;
+    throw err;
+  }
+
+  const resParts = json?.candidates?.[0]?.content?.parts || [];
+  const textPart = resParts.find((p) => typeof p.text === 'string' && !p.thought)?.text
+    || resParts.map((p) => p.text || '').join('');
+  if (!textPart) {
+    const blockReason = json?.promptFeedback?.blockReason || json?.candidates?.[0]?.finishReason || 'respuesta vacía';
+    const err = new Error(`Gemini no devolvió clips (${blockReason}).`);
+    err.status = 502;
+    throw err;
+  }
+
+  const cleaned = textPart.replace(/```json\s*/gi, '').replace(/```\s*$/g, '').trim();
+  const parsed = JSON.parse(cleaned);
+  return { parsed, usage: json?.usageMetadata || null };
+}
+
+async function discoverAvailableModels(apiKey) {
+  try {
+    const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models', {
+      headers: { 'x-goog-api-key': apiKey },
+      signal: AbortSignal.timeout(8000)
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    const models = Array.isArray(data?.models) ? data.models : [];
+    return models
+      .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
+      .map((m) => String(m.name || '').replace(/^models\//, ''))
+      .filter((name) => /^gemini-/i.test(name) && !/embedding|imagen|veo|tts|live|audio|robotics|nano-banana|lyria|genie/i.test(name));
+  } catch {
+    return [];
+  }
+}
+
+app.post('/api/analyze', async (req, res) => {
+  const {
+    url,
+    apiKey: clientApiKey,
+    model: requestedModel = 'gemini-helium',
+    clipCount = 10,
+    durationRange = 'medium',
+    focus = 'viral',
+    language = 'es',
+    customInstructions = '',
+    transcript = ''
+  } = req.body || {};
+
+  const videoId = extractYouTubeId(url);
+  if (!videoId) {
+    return res.status(400).json({ error: 'Pega un enlace válido de YouTube (youtube.com/watch?v=... o youtu.be/...).' });
+  }
+
+  const apiKey = (clientApiKey && String(clientApiKey).trim()) || process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    return res.status(400).json({
+      error: 'Falta tu API Key gratuita de Google Gemini. Obtén una gratis en aistudio.google.com/apikey y pégala en la configuración.'
+    });
+  }
+
+  const safeCount = Math.min(20, Math.max(3, parseInt(clipCount, 10) || 10));
+  const primaryModel = String(requestedModel || 'gemini-helium').trim().replace(/^models\//, '');
+  const canonicalUrl = `https://www.youtube.com/watch?v=${videoId}`;
+
+  const prompt = buildClipsPrompt({
+    clipCount: safeCount,
+    durationRange,
+    focus,
+    language,
+    customInstructions: String(customInstructions || '').slice(0, 400)
+  });
+
+  const modelQueue = [
+    primaryModel,
+    ...FREE_MODELS.map((m) => m.id).filter((id) => id !== primaryModel)
+  ];
+
+  const tryWithQueue = async (parts, modeLabel) => {
+    let lastError = null;
+    const tried = new Set();
+    const queue = [...modelQueue];
+
+    for (let i = 0; i < queue.length; i += 1) {
+      const m = queue[i];
+      if (tried.has(m)) continue;
+      tried.add(m);
+      try {
+        const result = await callGeminiOnce({ apiKey, model: m, parts, useThinking: true, useSchema: true });
+        return { ...result, model: m, analysisMode: modeLabel };
+      } catch (err) {
+        lastError = err;
+        // Invalid API key: fail immediately
+        if (err.status === 400 && /API key/i.test(err.apiMsg || err.message)) {
+          throw err;
+        }
+        // Retry without thinkingConfig if rejected
+        if (err.status === 400 && /thinking/i.test(err.apiMsg || err.message)) {
+          try {
+            const result = await callGeminiOnce({ apiKey, model: m, parts, useThinking: false, useSchema: true });
+            return { ...result, model: m, analysisMode: modeLabel };
+          } catch (e2) {
+            lastError = e2;
+          }
+        }
+        // If 404, try discovering models dynamically once
+        if (err.status === 404 && queue.length === modelQueue.length) {
+          const found = await discoverAvailableModels(apiKey);
+          for (const fm of found) {
+            if (!tried.has(fm)) queue.push(fm);
+          }
+        }
+      }
+    }
+    throw lastError || new Error('Ningún modelo respondió correctamente.');
+  };
+
+  try {
+    let outcome;
+    const cleanTranscript = String(transcript || '').trim();
+    if (cleanTranscript.length > 40) {
+      const txPrompt = `${prompt}\n\nTRANSCRIPCIÓN REAL CON MARCAS DE TIEMPO DEL VIDEO (${canonicalUrl}):\n${cleanTranscript.slice(0, 120_000)}`;
+      outcome = await tryWithQueue([{ text: txPrompt }], 'transcript-manual');
+    } else {
+      try {
+        outcome = await tryWithQueue([
+          { file_data: { file_uri: canonicalUrl } },
+          { text: prompt }
+        ], 'video-direct');
+      } catch (videoErr) {
+        if (videoErr.status === 400 && /API key/i.test(videoErr.apiMsg || videoErr.message)) {
+          throw videoErr;
+        }
+        // Automatic link-only fallback: fetch YouTube captions and analyze via Gemini text
+        const autoCaptions = await fetchYouTubeCaptions(videoId);
+        if (!autoCaptions) throw videoErr;
+        const capPrompt = `${prompt}\n\nTRANSCRIPCIÓN AUTOMÁTICA REAL CON MARCAS DE TIEMPO DEL VIDEO (${canonicalUrl}):\n${autoCaptions}`;
+        outcome = await tryWithQueue([{ text: capPrompt }], 'transcript-auto');
+      }
+    }
+
+    const normalized = normalizeClipsResult(outcome.parsed, videoId);
+    res.json({
+      ok: true,
+      model: outcome.model,
+      analysisMode: outcome.analysisMode,
+      usage: outcome.usage,
+      ...normalized
+    });
+  } catch (err) {
+    const apiMsg = err.apiMsg || err.message || 'Error desconocido';
+    let friendly = apiMsg;
+    if (err.status === 400 && /API key/i.test(apiMsg)) {
+      friendly = 'La API Key de Google no es válida. Revísala en Google AI Studio (aistudio.google.com/apikey).';
+    } else if (err.status === 429) {
+      friendly = 'Todos los modelos gratuitos alcanzaron su límite temporal (429). Espera ~30 segundos e intenta de nuevo.';
+    } else if (err.status === 503) {
+      friendly = 'Los modelos gratuitos están con alta demanda (503). Intenta de nuevo en unos segundos.';
+    } else if (err.name === 'TimeoutError' || err.name === 'AbortError') {
+      friendly = 'El análisis tardó demasiado tiempo. Intenta de nuevo o prueba con un video más corto.';
+    }
+    res.status(err.status && err.status >= 400 && err.status < 600 ? err.status : 500).json({
+      error: friendly,
+      details: apiMsg
+    });
+  }
+});
+
+// Real MP4 cutting endpoint (requires yt-dlp + ffmpeg installed on the server/PC)
+app.post('/api/cut-clip', async (req, res) => {
+  const caps = await detectCapabilities(false);
+  if (!caps.ytdlp || !caps.ffmpeg) {
+    return res.status(501).json({
+      error: 'Este servidor no tiene yt-dlp y ffmpeg instalados para descargar el MP4 directamente.',
+      missing: { ytdlp: !caps.ytdlp, ffmpeg: !caps.ffmpeg },
+      canCutMp4: false
+    });
+  }
+
+  const { url, startSeconds, endSeconds, title = 'clip', aspect = '16:9' } = req.body || {};
+  const videoId = extractYouTubeId(url);
+  if (!videoId) {
+    return res.status(400).json({ error: 'Enlace de YouTube no válido.' });
+  }
+
+  const start = Math.max(0, Math.round(Number(startSeconds) || 0));
+  const end = Math.max(start + 1, Math.round(Number(endSeconds) || start + 30));
+  if (end - start > 300) {
+    return res.status(400).json({ error: 'El clip no puede superar los 5 minutos (300 segundos).' });
+  }
+
+  const jobId = crypto.randomBytes(6).toString('hex');
+  const tmpDir = path.join(os.tmpdir(), 'corteai-clips');
+  fs.mkdirSync(tmpDir, { recursive: true });
+  const rawFile = path.join(tmpDir, `${jobId}-raw.mp4`);
+  const finalFile = path.join(tmpDir, `${jobId}-final.mp4`);
+  const slug = sanitizeFileSlug(title);
+  const downloadName = `${slug}_${formatTime(start).replace(/:/g, '-')}_${aspect === '9:16' ? 'vertical' : '16x9'}.mp4`;
+  const canonicalUrl = `https://www.youtube.com/watch?v=${videoId}`;
+  const section = `*${formatFfmpegTime(start)}-${formatFfmpegTime(end)}`;
+
+  const cleanup = () => {
+    for (const f of [rawFile, finalFile]) {
+      fs.unlink(f, () => {});
+    }
+  };
+
+  try {
+    // Download only the requested section with yt-dlp (fast & real source footage)
+    await execFileAsync('yt-dlp', [
+      '-f', 'bv*[ext=mp4][height<=1080]+ba[ext=m4a]/b[ext=mp4][height<=1080]/b',
+      '--download-sections', section,
+      '--force-keyframes-at-cuts',
+      '--merge-output-format', 'mp4',
+      '--no-playlist',
+      '-o', rawFile,
+      canonicalUrl
+    ], { timeout: 180_000 });
+
+    let outputFile = rawFile;
+    if (aspect === '9:16') {
+      await execFileAsync('ffmpeg', [
+        '-y',
+        '-i', rawFile,
+        '-vf', 'crop=ih*9/16:ih:(iw-ih*9/16)/2:0,scale=1080:1920',
+        '-c:v', 'libx264',
+        '-preset', 'veryfast',
+        '-crf', '22',
+        '-c:a', 'aac',
+        '-b:a', '128k',
+        '-movflags', '+faststart',
+        finalFile
+      ], { timeout: 120_000 });
+      outputFile = finalFile;
+    }
+
+    if (!fs.existsSync(outputFile)) {
+      cleanup();
+      return res.status(500).json({ error: 'No se pudo generar el archivo MP4.' });
+    }
+
+    res.setHeader('Content-Type', 'video/mp4');
+    res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);
+    const stream = fs.createReadStream(outputFile);
+    stream.on('close', cleanup);
+    stream.on('error', () => {
+      cleanup();
+      if (!res.headersSent) res.status(500).end();
+    });
+    stream.pipe(res);
+  } catch (err) {
+    cleanup();
+    res.status(500).json({
+      error: 'No se pudo extraer este clip desde YouTube (YouTube puede bloquear la descarga en servidores en la nube). Usa el script local con yt-dlp o reproduce el segmento directamente.',
+      details: String(err.stderr || err.message || '').slice(0, 300)
+    });
+  }
+});
+
+// Fallback SPA route
+app.get('*', (_req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+});
+
+app.listen(PORT, HOST, () => {
+  console.log(`CorteAI listo en http://localhost:${PORT}`);
+});
