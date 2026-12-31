@@ -5,6 +5,9 @@ const os = require('os');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
+const { Readable } = require('stream');
+const dns = require('dns').promises;
+const net = require('net');
 
 const execFileAsync = promisify(execFile);
 
@@ -143,6 +146,229 @@ function extractYouTubeId(rawUrl) {
     if (match) return match[1];
   }
   return null;
+}
+
+function extractGoogleDriveId(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  try {
+    const url = new URL(trimmed.startsWith('http') ? trimmed : `https://${trimmed}`);
+    const host = url.hostname.toLowerCase();
+    if (!['drive.google.com', 'docs.google.com', 'drive.usercontent.google.com'].includes(host)) {
+      return null;
+    }
+    const idParam = url.searchParams.get('id');
+    if (idParam && /^[a-zA-Z0-9_-]{10,}$/.test(idParam)) return idParam;
+    const match = url.pathname.match(/\/file\/d\/([a-zA-Z0-9_-]{10,})/)
+      || url.pathname.match(/\/d\/([a-zA-Z0-9_-]{10,})/);
+    if (match) return match[1];
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function isPrivateIp(ip) {
+  if (!ip) return true;
+  if (net.isIPv4(ip)) {
+    const [a, b] = ip.split('.').map(Number);
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    return false;
+  }
+  if (net.isIPv6(ip)) {
+    const lower = ip.toLowerCase();
+    if (lower === '::1' || lower === '::' || lower.startsWith('fe80:') || lower.startsWith('fc') || lower.startsWith('fd')) {
+      return true;
+    }
+    if (lower.startsWith('::ffff:')) {
+      return isPrivateIp(lower.slice(7));
+    }
+  }
+  return false;
+}
+
+async function assertPublicHttpUrl(rawUrl) {
+  const parsed = new URL(rawUrl);
+  if (!['https:', 'http:'].includes(parsed.protocol)) {
+    throw new Error('Solo se permiten enlaces http/https.');
+  }
+  const hostname = parsed.hostname;
+  if (hostname === 'localhost' || hostname.endsWith('.local') || hostname.endsWith('.internal')) {
+    throw new Error('Enlace no permitido.');
+  }
+  if (net.isIP(hostname)) {
+    if (isPrivateIp(hostname)) throw new Error('Dirección IP privada no permitida.');
+  } else {
+    const addrs = await dns.lookup(hostname, { all: true });
+    if (!addrs.length || addrs.some((a) => isPrivateIp(a.address))) {
+      throw new Error('El host del enlace apunta a una red privada no permitida.');
+    }
+  }
+  return parsed.toString();
+}
+
+async function resolveVideoSource(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  const ytId = extractYouTubeId(trimmed);
+  if (ytId) {
+    return { type: 'youtube', id: ytId, canonicalUrl: `https://www.youtube.com/watch?v=${ytId}` };
+  }
+  const driveId = extractGoogleDriveId(trimmed);
+  if (driveId) {
+    return {
+      type: 'gdrive',
+      id: `gdrive_${driveId.slice(0, 12)}`,
+      fileId: driveId,
+      canonicalUrl: trimmed,
+      downloadUrl: `https://drive.usercontent.google.com/download?id=${encodeURIComponent(driveId)}&export=download&confirm=t`
+    };
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    let target = trimmed;
+    try {
+      const u = new URL(trimmed);
+      if (/(^|\.)dropbox\.com$/i.test(u.hostname)) {
+        u.searchParams.set('dl', '1');
+        u.searchParams.delete('raw');
+        target = u.toString();
+      }
+      await assertPublicHttpUrl(target);
+      const hash = crypto.createHash('sha1').update(trimmed).digest('hex').slice(0, 10);
+      return { type: 'direct', id: `video_${hash}`, canonicalUrl: trimmed, downloadUrl: target };
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+async function fetchExternalVideoResponse(source, rangeHeader = null) {
+  const headers = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
+  };
+  if (rangeHeader) headers.Range = rangeHeader;
+
+  let res = await fetch(source.downloadUrl, {
+    headers,
+    redirect: 'follow',
+    signal: AbortSignal.timeout(45_000)
+  });
+
+  // Handle Google Drive large-file confirmation HTML form automatically
+  if (source.type === 'gdrive' && (res.headers.get('content-type') || '').includes('text/html')) {
+    const html = await res.text();
+    const actionMatch = html.match(/action="([^"]+)"/);
+    const uuidMatch = html.match(/name="uuid"\s+value="([^"]+)"/);
+    const confirmMatch = html.match(/name="confirm"\s+value="([^"]+)"/);
+    if (/accounts\.google\.com|ServiceLogin/i.test(html)) {
+      throw new Error('Ese archivo de Google Drive es privado. Cambia el permiso a "Cualquier persona con el enlace" y vuelve a intentar.');
+    }
+    if (actionMatch && (uuidMatch || confirmMatch)) {
+      const nextUrl = new URL(actionMatch[1].replace(/&amp;/g, '&'));
+      nextUrl.searchParams.set('id', source.fileId);
+      nextUrl.searchParams.set('export', 'download');
+      nextUrl.searchParams.set('confirm', confirmMatch ? confirmMatch[1] : 't');
+      if (uuidMatch) nextUrl.searchParams.set('uuid', uuidMatch[1]);
+      res = await fetch(nextUrl.toString(), {
+        headers,
+        redirect: 'follow',
+        signal: AbortSignal.timeout(45_000)
+      });
+    } else {
+      throw new Error('No se pudo obtener el video de Google Drive. Asegúrate de que el archivo sea un video público ("Cualquier persona con el enlace").');
+    }
+  }
+
+  if (!res.ok) {
+    throw new Error(`No se pudo descargar el video desde el enlace (HTTP ${res.status}). Verifica que sea público.`);
+  }
+  const ctype = (res.headers.get('content-type') || '').toLowerCase();
+  if (ctype.includes('text/html')) {
+    throw new Error('El enlace devolvió una página web en lugar de un archivo de video. Asegúrate de compartir el video como público en Google Drive o usar un enlace directo .mp4.');
+  }
+  return res;
+}
+
+const MAX_DIRECT_VIDEO_BYTES = 260 * 1024 * 1024; // 260 MB safety cap for Cloud Run
+
+async function uploadToGeminiFilesApi(apiKey, filePath, mimeType, displayName) {
+  const stat = fs.statSync(filePath);
+  const startRes = await fetch('https://generativelanguage.googleapis.com/upload/v1beta/files', {
+    method: 'POST',
+    headers: {
+      'x-goog-api-key': apiKey,
+      'X-Goog-Upload-Protocol': 'resumable',
+      'X-Goog-Upload-Command': 'start',
+      'X-Goog-Upload-Header-Content-Length': String(stat.size),
+      'X-Goog-Upload-Header-Content-Type': mimeType,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({ file: { display_name: displayName } }),
+    signal: AbortSignal.timeout(30_000)
+  });
+
+  if (!startRes.ok) {
+    const errText = await startRes.text();
+    throw new Error(`Error iniciando subida a Gemini (${startRes.status}): ${errText.slice(0, 200)}`);
+  }
+  const uploadUrl = startRes.headers.get('x-goog-upload-url');
+  if (!uploadUrl) throw new Error('No se obtuvo URL de subida de Gemini.');
+
+  const fileStream = fs.createReadStream(filePath);
+  const uploadRes = await fetch(uploadUrl, {
+    method: 'POST',
+    headers: {
+      'Content-Length': String(stat.size),
+      'X-Goog-Upload-Offset': '0',
+      'X-Goog-Upload-Command': 'upload, finalize'
+    },
+    body: fileStream,
+    duplex: 'half',
+    signal: AbortSignal.timeout(120_000)
+  });
+
+  if (!uploadRes.ok) {
+    const errText = await uploadRes.text();
+    throw new Error(`Error subiendo video a Gemini (${uploadRes.status}): ${errText.slice(0, 200)}`);
+  }
+  const uploadData = await uploadRes.json();
+  let fileObj = uploadData.file || uploadData;
+
+  // Poll until ACTIVE (max ~75s)
+  const pollStart = Date.now();
+  while (fileObj?.state === 'PROCESSING' && Date.now() - pollStart < 75_000) {
+    await new Promise((r) => setTimeout(r, 2500));
+    const checkRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/${fileObj.name}`, {
+      headers: { 'x-goog-api-key': apiKey },
+      signal: AbortSignal.timeout(15_000)
+    });
+    if (checkRes.ok) {
+      fileObj = await checkRes.json();
+    }
+  }
+  if (fileObj?.state === 'FAILED') {
+    throw new Error('Gemini no pudo procesar este archivo de video.');
+  }
+  if (fileObj?.state !== 'ACTIVE') {
+    throw new Error('El video tardó demasiado en procesarse. Prueba con un archivo más corto o ligero.');
+  }
+  return fileObj;
+}
+
+async function deleteGeminiFile(apiKey, fileName) {
+  if (!fileName) return;
+  try {
+    await fetch(`https://generativelanguage.googleapis.com/v1beta/${fileName}`, {
+      method: 'DELETE',
+      headers: { 'x-goog-api-key': apiKey },
+      signal: AbortSignal.timeout(8000)
+    });
+  } catch { /* best effort cleanup */ }
 }
 
 function parseTimestampToSeconds(value) {
@@ -337,11 +563,45 @@ app.get('/api/capabilities', async (_req, res) => {
 });
 
 app.get('/api/metadata', async (req, res) => {
-  const videoId = extractYouTubeId(req.query.url || '');
-  if (!videoId) {
-    return res.status(400).json({ error: 'Enlace de YouTube no válido.' });
+  const rawUrl = String(req.query.url || '').trim();
+  const source = await resolveVideoSource(rawUrl);
+  if (!source) {
+    return res.status(400).json({ error: 'Enlace no válido. Pega un enlace público de YouTube, Google Drive o un archivo .mp4 directo.' });
   }
-  const canonicalUrl = `https://www.youtube.com/watch?v=${videoId}`;
+
+  if (source.type === 'gdrive') {
+    return res.json({
+      videoId: source.id,
+      sourceType: 'gdrive',
+      canonicalUrl: source.canonicalUrl,
+      title: 'Video de Google Drive listo',
+      author: 'Google Drive',
+      embeddable: true,
+      proxyUrl: `/api/video-proxy?url=${encodeURIComponent(source.canonicalUrl)}`,
+      thumbnailUrl: null
+    });
+  }
+  if (source.type === 'direct') {
+    let label = 'Video MP4 directo';
+    try {
+      const u = new URL(source.canonicalUrl);
+      const last = u.pathname.split('/').filter(Boolean).pop();
+      if (last) label = decodeURIComponent(last).slice(0, 80);
+    } catch { /* noop */ }
+    return res.json({
+      videoId: source.id,
+      sourceType: 'direct',
+      canonicalUrl: source.canonicalUrl,
+      title: label,
+      author: 'Enlace directo MP4',
+      embeddable: true,
+      proxyUrl: `/api/video-proxy?url=${encodeURIComponent(source.canonicalUrl)}`,
+      thumbnailUrl: null
+    });
+  }
+
+  const videoId = source.id;
+  const canonicalUrl = source.canonicalUrl;
   try {
     const oembedRes = await fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`, {
       signal: AbortSignal.timeout(7000)
@@ -349,6 +609,7 @@ app.get('/api/metadata', async (req, res) => {
     if (!oembedRes.ok) {
       return res.json({
         videoId,
+        sourceType: 'youtube',
         canonicalUrl,
         title: null,
         author: null,
@@ -360,6 +621,7 @@ app.get('/api/metadata', async (req, res) => {
     const data = await oembedRes.json();
     res.json({
       videoId,
+      sourceType: 'youtube',
       canonicalUrl,
       title: data.title || null,
       author: data.author_name || null,
@@ -371,6 +633,7 @@ app.get('/api/metadata', async (req, res) => {
   } catch {
     res.json({
       videoId,
+      sourceType: 'youtube',
       canonicalUrl,
       title: null,
       author: null,
@@ -378,6 +641,39 @@ app.get('/api/metadata', async (req, res) => {
       thumbnailUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
       thumbnailMaxUrl: `https://i.ytimg.com/vi/${videoId}/maxresdefault.jpg`
     });
+  }
+});
+
+// Streaming proxy for public Google Drive / Dropbox / direct MP4 URLs (enables HTML5 playback & browser ffmpeg.wasm 1-by-1 MP4 cutting)
+app.get('/api/video-proxy', async (req, res) => {
+  const rawUrl = String(req.query.url || '').trim();
+  const source = await resolveVideoSource(rawUrl);
+  if (!source || source.type === 'youtube') {
+    return res.status(400).json({ error: 'Enlace inválido para descarga directa (usa un enlace público de Google Drive o un archivo .mp4 directo).' });
+  }
+  try {
+    const upstream = await fetchExternalVideoResponse(source, req.headers.range || null);
+    const contentType = upstream.headers.get('content-type') || 'video/mp4';
+    const contentLength = upstream.headers.get('content-length');
+    const contentRange = upstream.headers.get('content-range');
+    const acceptRanges = upstream.headers.get('accept-ranges') || 'bytes';
+
+    res.status(upstream.status);
+    res.setHeader('Content-Type', contentType.includes('octet-stream') ? 'video/mp4' : contentType);
+    if (contentLength) res.setHeader('Content-Length', contentLength);
+    if (contentRange) res.setHeader('Content-Range', contentRange);
+    res.setHeader('Accept-Ranges', acceptRanges);
+    res.setHeader('Cache-Control', 'no-store');
+
+    if (!upstream.body) return res.end();
+    const nodeStream = Readable.fromWeb(upstream.body);
+    nodeStream.on('error', () => {
+      if (!res.headersSent) res.status(502).end();
+      else res.end();
+    });
+    nodeStream.pipe(res);
+  } catch (err) {
+    res.status(502).json({ error: err.message || 'No se pudo acceder al video.' });
   }
 });
 
@@ -507,9 +803,9 @@ app.post('/api/analyze', checkRateLimit, async (req, res) => {
     transcript = ''
   } = req.body || {};
 
-  const videoId = extractYouTubeId(url);
-  if (!videoId) {
-    return res.status(400).json({ error: 'Pega un enlace válido de YouTube (youtube.com/watch?v=... o youtu.be/...).' });
+  const source = await resolveVideoSource(url);
+  if (!source) {
+    return res.status(400).json({ error: 'Pega un enlace válido y público de Google Drive, un archivo .mp4 directo o YouTube.' });
   }
 
   const apiKey = (clientApiKey && String(clientApiKey).trim()) || process.env.GEMINI_API_KEY;
@@ -521,7 +817,8 @@ app.post('/api/analyze', checkRateLimit, async (req, res) => {
 
   const safeCount = Math.min(20, Math.max(3, parseInt(clipCount, 10) || 10));
   const preferredModel = String(requestedModel || 'gemini-3.5-flash-lite').trim().replace(/^models\//, '');
-  const canonicalUrl = `https://www.youtube.com/watch?v=${videoId}`;
+  const videoId = source.id;
+  const canonicalUrl = source.canonicalUrl;
 
   const prompt = buildClipsPrompt({
     clipCount: safeCount,
@@ -538,7 +835,7 @@ app.post('/api/analyze', checkRateLimit, async (req, res) => {
     ...FREE_MODELS.map((m) => m.id)
   ].filter((id, idx, arr) => id && arr.indexOf(id) === idx);
 
-  const deadlineAt = Date.now() + 150_000;
+  const deadlineAt = Date.now() + 180_000;
 
   const tryWithQueue = async (parts, modeLabel) => {
     let lastError = null;
@@ -580,12 +877,51 @@ app.post('/api/analyze', checkRateLimit, async (req, res) => {
     throw lastError || new Error('Ningún modelo respondió correctamente.');
   };
 
+  let tempFilePath = null;
+  let geminiFileName = null;
   try {
     let outcome;
     const cleanTranscript = String(transcript || '').trim();
     if (cleanTranscript.length > 40) {
       const txPrompt = `${prompt}\n\nTRANSCRIPCIÓN REAL CON MARCAS DE TIEMPO DEL VIDEO (${canonicalUrl}):\n${cleanTranscript.slice(0, 120_000)}`;
       outcome = await tryWithQueue([{ text: txPrompt }], 'transcript-manual');
+    } else if (source.type === 'gdrive' || source.type === 'direct') {
+      // Download video temporarily -> upload to Gemini Files API -> analyze real audio+video
+      const videoRes = await fetchExternalVideoResponse(source);
+      const contentLength = Number(videoRes.headers.get('content-length') || 0);
+      if (contentLength && contentLength > MAX_DIRECT_VIDEO_BYTES) {
+        throw new Error('El video supera el límite de 260 MB para análisis en la nube. Comprímelo o usa un archivo más ligero.');
+      }
+      const rawType = (videoRes.headers.get('content-type') || 'video/mp4').split(';')[0].trim().toLowerCase();
+      const mimeType = rawType.startsWith('video/') ? rawType : 'video/mp4';
+
+      const tmpDir = path.join(os.tmpdir(), 'corteai-src');
+      fs.mkdirSync(tmpDir, { recursive: true });
+      tempFilePath = path.join(tmpDir, `${crypto.randomBytes(6).toString('hex')}.mp4`);
+
+      const writer = fs.createWriteStream(tempFilePath);
+      let written = 0;
+      const bodyStream = Readable.fromWeb(videoRes.body);
+      await new Promise((resolve, reject) => {
+        bodyStream.on('data', (chunk) => {
+          written += chunk.length;
+          if (written > MAX_DIRECT_VIDEO_BYTES) {
+            bodyStream.destroy(new Error('El video supera el límite de 260 MB para análisis en la nube.'));
+          }
+        });
+        bodyStream.on('error', reject);
+        writer.on('error', reject);
+        writer.on('finish', resolve);
+        bodyStream.pipe(writer);
+      });
+
+      const uploaded = await uploadToGeminiFilesApi(apiKey, tempFilePath, mimeType, `${source.id}.mp4`);
+      geminiFileName = uploaded.name;
+
+      outcome = await tryWithQueue([
+        { file_data: { file_uri: uploaded.uri, mime_type: mimeType } },
+        { text: prompt }
+      ], source.type === 'gdrive' ? 'gdrive-direct' : 'mp4-direct');
     } else {
       try {
         outcome = await tryWithQueue([
@@ -607,6 +943,9 @@ app.post('/api/analyze', checkRateLimit, async (req, res) => {
     const normalized = normalizeClipsResult(outcome.parsed, videoId);
     res.json({
       ok: true,
+      sourceType: source.type,
+      canonicalUrl,
+      proxyUrl: source.type === 'youtube' ? null : `/api/video-proxy?url=${encodeURIComponent(canonicalUrl)}`,
       model: outcome.model,
       analysisMode: outcome.analysisMode,
       usage: outcome.usage,
@@ -628,6 +967,9 @@ app.post('/api/analyze', checkRateLimit, async (req, res) => {
       error: friendly,
       details: apiMsg
     });
+  } finally {
+    if (tempFilePath) fs.unlink(tempFilePath, () => {});
+    if (geminiFileName) deleteGeminiFile(apiKey, geminiFileName);
   }
 });
 

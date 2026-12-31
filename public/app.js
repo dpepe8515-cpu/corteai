@@ -158,6 +158,10 @@
     hasServerGeminiKey: false,
     canCutMp4: false,
     embeddable: true,
+    sourceType: 'youtube',
+    proxyUrl: null,
+    cachedSourceUrl: null,
+    cachedSourceBytes: null,
     videoId: null,
     canonicalUrl: '',
     videoTitle: '',
@@ -225,6 +229,7 @@
     statDuration: $('stat-duration'),
     statSelected: $('stat-selected'),
     playerShell: $('player-shell'),
+    html5Player: $('html5-player'),
     overlayClipNum: $('overlay-clip-num'),
     overlayClipTime: $('overlay-clip-time'),
     timeCurrent: $('time-current'),
@@ -329,6 +334,33 @@
       const match = trimmed.match(/(?:v=|youtu\.be\/|shorts\/|embed\/|live\/)([a-zA-Z0-9_-]{11})/);
       if (match) return match[1];
     }
+    return null;
+  }
+
+  function extractGoogleDriveId(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return null;
+    try {
+      const u = new URL(rawUrl.trim().startsWith('http') ? rawUrl.trim() : `https://${rawUrl.trim()}`);
+      if (!['drive.google.com', 'docs.google.com', 'drive.usercontent.google.com'].includes(u.hostname.toLowerCase())) {
+        return null;
+      }
+      const idParam = u.searchParams.get('id');
+      if (idParam && /^[a-zA-Z0-9_-]{10,}$/.test(idParam)) return idParam;
+      const m = u.pathname.match(/\/file\/d\/([a-zA-Z0-9_-]{10,})/) || u.pathname.match(/\/d\/([a-zA-Z0-9_-]{10,})/);
+      return m ? m[1] : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function detectVideoSource(rawUrl) {
+    const trimmed = String(rawUrl || '').trim();
+    if (!trimmed) return null;
+    const ytId = extractYouTubeId(trimmed);
+    if (ytId) return { type: 'youtube', id: ytId };
+    const driveId = extractGoogleDriveId(trimmed);
+    if (driveId) return { type: 'gdrive', id: `gdrive_${driveId.slice(0, 12)}` };
+    if (/^https?:\/\/.+/i.test(trimmed)) return { type: 'direct', id: 'direct' };
     return null;
   }
 
@@ -716,16 +748,30 @@ Reglas estrictas:
     }
   }
 
-  // Metadata preview (uses backend oEmbed or CORS-friendly noembed.com)
+  // Metadata preview (supports YouTube, Google Drive, and direct MP4 links)
   let metaDebounce = null;
   async function previewYouTubeUrl(rawUrl) {
-    const id = extractYouTubeId(rawUrl);
+    const detected = detectVideoSource(rawUrl);
     els.btnClearUrl.hidden = !rawUrl.trim();
-    if (!id) {
+    if (!detected) {
       els.sourcePreview.hidden = true;
       return;
     }
+    if (detected.type === 'gdrive' || detected.type === 'direct') {
+      els.sourceThumb.removeAttribute('src');
+      els.sourceThumb.style.background = '#1b1e24';
+      els.sourceId.textContent = detected.type === 'gdrive' ? 'Google Drive (público)' : 'Enlace directo MP4';
+      els.sourceAuthor.textContent = detected.type === 'gdrive' ? 'Google Drive' : 'Video directo';
+      els.sourceTitle.textContent = detected.type === 'gdrive'
+        ? 'Video de Google Drive listo · bajará los 10 MP4 1 por 1'
+        : 'Video MP4 directo listo · bajará los 10 MP4 1 por 1';
+      els.sourcePreview.hidden = false;
+      return;
+    }
+
+    const id = detected.id;
     const canonical = `https://www.youtube.com/watch?v=${id}`;
+    els.sourceThumb.style.background = '#000';
     els.sourceThumb.src = `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
     els.sourceId.textContent = `ID: ${id}`;
     els.sourceTitle.textContent = 'Obteniendo información del video...';
@@ -747,7 +793,6 @@ Reglas estrictas:
             return;
           }
         }
-        // Public CORS-enabled oEmbed proxy (works on GitHub Pages!)
         const res = await fetch(`https://noembed.com/embed?url=${encodeURIComponent(canonical)}`);
         if (!res.ok) {
           els.sourceTitle.textContent = 'Video de YouTube listo';
@@ -789,7 +834,82 @@ Reglas estrictas:
     return state.clips.find((c) => c.id === state.activeClipId) || null;
   }
 
+  function isDirectSource() {
+    return state.sourceType === 'gdrive' || state.sourceType === 'direct';
+  }
+
+  function playerGetTime() {
+    if (isDirectSource()) return els.html5Player.currentTime || 0;
+    if (state.ytPlayer && state.playerReady && typeof state.ytPlayer.getCurrentTime === 'function') {
+      return state.ytPlayer.getCurrentTime() || 0;
+    }
+    return 0;
+  }
+
+  function playerSeekTo(sec) {
+    if (isDirectSource()) {
+      els.html5Player.currentTime = Math.max(0, sec);
+      return;
+    }
+    if (state.ytPlayer && state.playerReady && typeof state.ytPlayer.seekTo === 'function') {
+      state.ytPlayer.seekTo(sec, true);
+    }
+  }
+
+  function playerPlay() {
+    if (isDirectSource()) {
+      els.html5Player.play().catch(() => {});
+      return;
+    }
+    if (state.ytPlayer && state.playerReady && typeof state.ytPlayer.playVideo === 'function') {
+      state.ytPlayer.playVideo();
+    }
+  }
+
+  function playerPause() {
+    if (isDirectSource()) {
+      els.html5Player.pause();
+      return;
+    }
+    if (state.ytPlayer && state.playerReady && typeof state.ytPlayer.pauseVideo === 'function') {
+      state.ytPlayer.pauseVideo();
+    }
+  }
+
   async function mountOrLoadPlayer(videoId, startSec, autoplay = false) {
+    const ytEl = document.getElementById('yt-player');
+    if (isDirectSource() && state.proxyUrl) {
+      if (ytEl) ytEl.hidden = true;
+      els.html5Player.hidden = false;
+      const absProxy = state.proxyUrl.startsWith('http') ? state.proxyUrl : apiUrl(state.proxyUrl);
+      if (els.html5Player.dataset.src !== absProxy) {
+        els.html5Player.dataset.src = absProxy;
+        els.html5Player.src = absProxy;
+        els.html5Player.onloadedmetadata = () => {
+          const d = els.html5Player.duration;
+          if (Number.isFinite(d) && d > 0) {
+            state.videoDurationSeconds = Math.round(d);
+            updateStudioStats();
+            renderTimelineMarkers();
+          }
+          els.html5Player.currentTime = Math.max(0, startSec || 0);
+          if (autoplay) els.html5Player.play().catch(() => {});
+        };
+        els.html5Player.onplay = () => { state.isPlaying = true; syncPlayButton(); };
+        els.html5Player.onpause = () => { state.isPlaying = false; syncPlayButton(); };
+      } else {
+        els.html5Player.currentTime = Math.max(0, startSec || 0);
+        if (autoplay) els.html5Player.play().catch(() => {});
+      }
+      startProgressLoop();
+      return;
+    }
+
+    // YouTube source
+    els.html5Player.pause();
+    els.html5Player.hidden = true;
+    if (ytEl) ytEl.hidden = false;
+
     await ensureYouTubeApi();
     if (state.ytPlayer && typeof state.ytPlayer.loadVideoById === 'function' && state.playerReady) {
       if (autoplay) {
@@ -846,25 +966,27 @@ Reglas estrictas:
     els.iconPlay.hidden = state.isPlaying;
     els.iconPause.hidden = !state.isPlaying;
     els.playToggleLabel.textContent = state.isPlaying ? 'Pausar clip' : 'Reproducir clip';
+    const label = isDirectSource() ? 'Video real de Google Drive' : 'Segmento real de YouTube';
     els.playbackStateLabel.textContent = state.isPlaying
       ? 'Reproduciendo segmento real del video'
-      : 'Segmento real de YouTube';
+      : label;
   }
 
   function startProgressLoop() {
     clearInterval(state.pollTimer);
     state.pollTimer = setInterval(() => {
       const clip = getActiveClip();
-      if (!clip || !state.ytPlayer || !state.playerReady || typeof state.ytPlayer.getCurrentTime !== 'function') return;
-      const current = state.ytPlayer.getCurrentTime();
+      if (!clip) return;
+      if (!isDirectSource() && (!state.ytPlayer || !state.playerReady)) return;
+      const current = playerGetTime();
       const clipDur = Math.max(1, clip.endSeconds - clip.startSeconds);
 
       if (state.isPlaying && current >= clip.endSeconds - 0.15) {
         if (state.loopClip) {
-          state.ytPlayer.seekTo(clip.startSeconds, true);
+          playerSeekTo(clip.startSeconds);
         } else {
-          state.ytPlayer.pauseVideo();
-          state.ytPlayer.seekTo(clip.startSeconds, true);
+          playerPause();
+          playerSeekTo(clip.startSeconds);
         }
         return;
       }
@@ -924,18 +1046,20 @@ Reglas estrictas:
 
   function renderClipsList() {
     const list = getSortedFilteredClips();
-    const thumb = `https://i.ytimg.com/vi/${state.videoId}/mqdefault.jpg`;
+    const isDirect = isDirectSource();
+    const thumb = isDirect ? null : `https://i.ytimg.com/vi/${state.videoId}/mqdefault.jpg`;
     els.clipsList.innerHTML = list.map((clip, idx) => {
       const active = clip.id === state.activeClipId ? 'active' : '';
       const checked = state.selectedIds.has(clip.id) ? 'checked' : '';
       const dur = clip.endSeconds - clip.startSeconds;
+      const num = String(idx + 1).padStart(2, '0');
       return `
         <div class="clip-card ${active}" role="listitem" data-clip-id="${clip.id}">
           <div class="clip-check-wrap">
             <input type="checkbox" class="clip-check" data-check-id="${clip.id}" ${checked} aria-label="Seleccionar ${escapeHtml(clip.title)}" />
           </div>
           <div class="clip-thumb-box">
-            <img src="${thumb}" alt="" loading="lazy" />
+            ${thumb ? `<img src="${thumb}" alt="" loading="lazy" />` : `<div class="clip-thumb-placeholder mono">CLIP ${num}</div>`}
             <span class="clip-thumb-dur mono">${dur}s</span>
           </div>
           <div class="clip-info">
@@ -978,7 +1102,13 @@ Reglas estrictas:
       .map((h) => `<span class="hashtag">${escapeHtml(h)}</span>`)
       .join('');
 
-    els.btnOpenYt.href = `https://youtu.be/${state.videoId}?t=${clip.startSeconds}`;
+    if (isDirectSource()) {
+      els.btnOpenYt.href = state.canonicalUrl;
+      els.btnOpenYt.textContent = 'Abrir enlace original ↗';
+    } else {
+      els.btnOpenYt.href = `https://youtu.be/${state.videoId}?t=${clip.startSeconds}`;
+      els.btnOpenYt.textContent = 'Abrir en YouTube ↗';
+    }
     updateSingleCommandBox();
   }
 
@@ -990,11 +1120,12 @@ Reglas estrictas:
     renderTimelineMarkers();
     renderInspector();
 
-    if (state.ytPlayer && state.playerReady && typeof state.ytPlayer.seekTo === 'function') {
-      state.ytPlayer.seekTo(clip.startSeconds, true);
-      if (autoplay && typeof state.ytPlayer.playVideo === 'function') {
-        state.ytPlayer.playVideo();
-      }
+    if (isDirectSource() && els.html5Player.dataset.src) {
+      playerSeekTo(clip.startSeconds);
+      if (autoplay) playerPlay();
+    } else if (!isDirectSource() && state.ytPlayer && state.playerReady && typeof state.ytPlayer.seekTo === 'function') {
+      playerSeekTo(clip.startSeconds);
+      if (autoplay) playerPlay();
     } else {
       mountOrLoadPlayer(state.videoId, clip.startSeconds, autoplay);
     }
@@ -1003,9 +1134,15 @@ Reglas estrictas:
   }
 
   function loadResultsIntoStudio(data) {
+    state.sourceType = data.sourceType || 'youtube';
+    state.proxyUrl = data.proxyUrl || null;
+    if (state.cachedSourceUrl !== (data.canonicalUrl || data.videoId)) {
+      state.cachedSourceUrl = null;
+      state.cachedSourceBytes = null;
+    }
     state.videoId = data.videoId;
-    state.canonicalUrl = `https://www.youtube.com/watch?v=${data.videoId}`;
-    state.videoTitle = data.videoTitle || els.sourceTitle.textContent || 'Video de YouTube';
+    state.canonicalUrl = data.canonicalUrl || `https://www.youtube.com/watch?v=${data.videoId}`;
+    state.videoTitle = data.videoTitle || els.sourceTitle.textContent || 'Video';
     state.videoDurationSeconds = data.videoDurationSeconds || 0;
     state.summary = data.summary || '';
     state.isDemo = Boolean(data.isDemo);
@@ -1021,7 +1158,7 @@ Reglas estrictas:
         startTime: formatTime(startSec),
         endTime: formatTime(endSec),
         durationSeconds: endSec - startSec,
-        youtubeUrl: `https://youtu.be/${data.videoId}?t=${startSec}`
+        youtubeUrl: isDirectSource() ? state.canonicalUrl : `https://youtu.be/${data.videoId}?t=${startSec}`
       };
     });
 
@@ -1036,7 +1173,9 @@ Reglas estrictas:
 
     els.resultModeTag.textContent = state.isDemo
       ? 'Vista previa de ejemplo'
-      : 'Clips reales listos';
+      : isDirectSource()
+        ? 'MP4 directo · Descarga 1 por 1'
+        : 'Clips reales listos';
     els.resultModeTag.classList.toggle('demo', state.isDemo);
     els.resultVideoTitle.textContent = state.videoTitle;
     els.resultVideoSummary.textContent = state.summary;
@@ -1219,13 +1358,97 @@ Reglas estrictas:
     }
   }
 
+  async function ensureProxyVideoBytes(progressTextEl, progressFillEl) {
+    if (state.cachedSourceUrl === state.canonicalUrl && state.cachedSourceBytes) {
+      return state.cachedSourceBytes;
+    }
+    const absProxy = state.proxyUrl.startsWith('http') ? state.proxyUrl : apiUrl(state.proxyUrl);
+    progressTextEl.textContent = 'Descargando video original desde Google Drive...';
+    progressFillEl.style.width = '10%';
+    const res = await fetch(absProxy);
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.error || `No se pudo descargar el video (HTTP ${res.status}).`);
+    }
+    const buf = await res.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    state.cachedSourceUrl = state.canonicalUrl;
+    state.cachedSourceBytes = bytes;
+    return bytes;
+  }
+
+  async function cutClipsFromProxyUrl(clips, progressBox, progressText, progressFill) {
+    progressBox.hidden = false;
+    progressFill.style.width = '6%';
+    const bytes = await ensureProxyVideoBytes(progressText, progressFill);
+    progressText.textContent = 'Cargando motor de corte MP4 (solo la primera vez)...';
+    progressFill.style.width = '18%';
+    const { ff } = await loadFfmpegWasm();
+    const inputName = 'drive_source.mp4';
+    await ff.writeFile(inputName, bytes);
+
+    let done = 0;
+    for (let i = 0; i < clips.length; i += 1) {
+      const clip = clips[i];
+      const outName = `${String(i + 1).padStart(2, '0')}_${slugify(clip.title)}.mp4`;
+      progressFill.style.width = `${20 + Math.round((i / clips.length) * 78)}%`;
+      progressText.textContent = `Descargando MP4 ${i + 1} de ${clips.length}: ${clip.title}`;
+      await ff.exec([
+        '-ss', formatFfmpegTime(clip.startSeconds),
+        '-to', formatFfmpegTime(clip.endSeconds),
+        '-i', inputName,
+        '-c', 'copy',
+        '-avoid_negative_ts', 'make_zero',
+        '-movflags', '+faststart',
+        '-y',
+        outName
+      ]);
+      const data = await ff.readFile(outName);
+      const blob = new Blob([data.buffer], { type: 'video/mp4' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = outName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      try { await ff.deleteFile(outName); } catch { /* noop */ }
+      done += 1;
+      await new Promise((r) => setTimeout(r, 450));
+    }
+    try { await ff.deleteFile(inputName); } catch { /* noop */ }
+    progressFill.style.width = '100%';
+    progressText.textContent = `¡Listo! Se descargaron ${done} videos MP4 por separado (1 por 1).`;
+    showToast(`${done} videos MP4 descargados`);
+    return done;
+  }
+
   let isBatchDownloading = false;
   async function downloadAllClips(autoTriggered = false) {
     const clips = getSelectedClipsForExport();
     if (!clips.length || isBatchDownloading) return;
 
-    // When running in the cloud (YouTube blocks server-side downloads), NEVER auto-download a .sh text script!
-    // Open the clean MP4 options modal so the user can pick 1-by-1 real MP4 cutting or Termux/PC commands.
+    // Google Drive / direct MP4 source: automatically cut & download ALL 10 real MP4 files 1-by-1 in browser!
+    if (isDirectSource() && state.proxyUrl) {
+      isBatchDownloading = true;
+      els.btnDownloadAll.disabled = true;
+      els.btnTopDownloadAll.disabled = true;
+      try {
+        await cutClipsFromProxyUrl(clips, els.dlProgressBox, els.dlProgressText, els.dlProgressFill);
+      } catch (err) {
+        els.dlProgressText.textContent = err.message || 'No se pudo cortar el video.';
+        showAlert(err.message || 'No se pudo cortar el video de Google Drive.');
+      } finally {
+        isBatchDownloading = false;
+        els.btnDownloadAll.disabled = false;
+        els.btnTopDownloadAll.disabled = false;
+        setTimeout(() => { els.dlProgressBox.hidden = true; }, 6500);
+      }
+      return;
+    }
+
+    // YouTube source on cloud host (YouTube blocks server-side downloads): open MP4 options modal
     if (!state.canCutMp4) {
       updateMp4StatusBanner();
       openModal(els.modalExport);
@@ -1293,7 +1516,7 @@ Reglas estrictas:
     }
   }
 
-  // Analyze submit (dual mode: backend + direct browser on GitHub Pages)
+  // Analyze submit (supports Google Drive, direct MP4, and YouTube)
   let elapsedSeconds = 0;
   function startElapsed() {
     elapsedSeconds = 0;
@@ -1310,9 +1533,9 @@ Reglas estrictas:
     e.preventDefault();
     hideAlert();
     const rawUrl = els.urlInput.value.trim();
-    const videoId = extractYouTubeId(rawUrl);
-    if (!videoId) {
-      showAlert('Pega un enlace válido de YouTube (por ejemplo: https://www.youtube.com/watch?v=... o https://youtu.be/...).');
+    const detected = detectVideoSource(rawUrl);
+    if (!detected) {
+      showAlert('Pega un enlace válido y público de Google Drive, un archivo .mp4 directo o YouTube.');
       els.urlInput.focus();
       return;
     }
@@ -1333,8 +1556,12 @@ Reglas estrictas:
     els.emptyGuide.hidden = true;
     els.studio.hidden = true;
     els.analyzingPanel.hidden = false;
-    els.analyzingTitle.textContent = `Analizando ${els.sourceTitle.textContent && !els.sourcePreview.hidden ? `"${els.sourceTitle.textContent}"` : 'el video'}...`;
-    els.analyzingSub.textContent = 'Buscando los mejores momentos del video real. Al terminar, tus archivos se descargarán automáticamente.';
+    els.analyzingTitle.textContent = detected.type === 'gdrive'
+      ? 'Analizando video de Google Drive...'
+      : `Analizando ${els.sourceTitle.textContent && !els.sourcePreview.hidden ? `"${els.sourceTitle.textContent}"` : 'el video'}...`;
+    els.analyzingSub.textContent = detected.type === 'gdrive' || detected.type === 'direct'
+      ? 'Procesando el video real (puede tardar 20–60s). Al terminar, se descargarán los 10 MP4 1 por 1 automáticamente.'
+      : 'Buscando los mejores momentos del video real.';
     startElapsed();
 
     try {
@@ -1360,30 +1587,31 @@ Reglas estrictas:
         try { body = JSON.parse(rawBody); } catch { /* noop */ }
         if (!res.ok) {
           const fallbackMsg = res.status === 504
-            ? 'El servidor tardó demasiado en responder (504). Intenta de nuevo: ahora el modo rápido responde en segundos.'
+            ? 'El servidor tardó demasiado en responder (504). Intenta con un video más corto o ligero.'
             : `Error del servidor (HTTP ${res.status}). Intenta de nuevo.`;
           throw new Error(body?.error || fallbackMsg);
         }
         if (!body) throw new Error('Respuesta inesperada del servidor. Intenta de nuevo.');
         data = body;
-      } else {
-        // Direct browser mode
+      } else if (detected.type === 'youtube') {
         const prompt = buildClipsPrompt({ clipCount, durationRange, focus, language, customInstructions });
         data = await analyzeDirectInBrowser({
-          videoId,
+          videoId: detected.id,
           apiKey: state.apiKey,
           primaryModel: state.model,
           prompt,
           transcript
         });
+      } else {
+        throw new Error('Para enlaces de Google Drive o .mp4 directo, abre la versión web completa en Cloud Run.');
       }
 
-      if (!els.sourcePreview.hidden && els.sourceTitle.textContent && !/Obteniendo|listo$/i.test(els.sourceTitle.textContent)) {
+      if (!els.sourcePreview.hidden && els.sourceTitle.textContent && !/Obteniendo|listo|bajará los/i.test(els.sourceTitle.textContent)) {
         data.videoTitle = els.sourceTitle.textContent;
       }
       els.transcriptWrap.hidden = true;
       loadResultsIntoStudio(data);
-      if (state.embeddable === false) {
+      if (state.sourceType === 'youtube' && state.embeddable === false) {
         els.playbackStateLabel.textContent = 'Video sin insertado en webs externas · usa "Abrir en YouTube ↗"';
       }
       if (els.optAutoDownload && els.optAutoDownload.checked) {
@@ -1394,7 +1622,7 @@ Reglas estrictas:
     } catch (err) {
       const msg = err.message || 'No se pudo analizar el video.';
       const isKeyErr = /API Key/i.test(msg);
-      showAlert(msg, { showRecovery: !isKeyErr, showKeyBtn: isKeyErr });
+      showAlert(msg, { showRecovery: !isKeyErr && detected.type === 'youtube', showKeyBtn: isKeyErr });
       if (state.clips.length) els.studio.hidden = false;
       else els.emptyGuide.hidden = false;
     } finally {
@@ -1407,6 +1635,21 @@ Reglas estrictas:
   async function handleDownloadCurrentMp4() {
     const clip = getActiveClip();
     if (!clip) return;
+    if (isDirectSource() && state.proxyUrl) {
+      const origText = els.btnDownloadMp4Label.textContent;
+      els.btnDownloadMp4.disabled = true;
+      els.btnDownloadMp4Label.textContent = 'Cortando MP4...';
+      try {
+        await cutClipsFromProxyUrl([clip], els.dlProgressBox, els.dlProgressText, els.dlProgressFill);
+      } catch (err) {
+        showAlert(err.message || 'No se pudo cortar este MP4.');
+      } finally {
+        els.btnDownloadMp4.disabled = false;
+        els.btnDownloadMp4Label.textContent = origText;
+        setTimeout(() => { els.dlProgressBox.hidden = true; }, 5000);
+      }
+      return;
+    }
     if (!state.canCutMp4) {
       openModal(els.modalExport);
       return;
@@ -1493,18 +1736,18 @@ Reglas estrictas:
 
   // Playback controls
   els.btnPlayToggle.addEventListener('click', () => {
-    if (!state.ytPlayer || !state.playerReady) return;
+    if (!isDirectSource() && (!state.ytPlayer || !state.playerReady)) return;
     if (state.isPlaying) {
-      state.ytPlayer.pauseVideo();
+      playerPause();
     } else {
       const clip = getActiveClip();
       if (clip) {
-        const cur = state.ytPlayer.getCurrentTime();
+        const cur = playerGetTime();
         if (cur < clip.startSeconds || cur >= clip.endSeconds - 0.5) {
-          state.ytPlayer.seekTo(clip.startSeconds, true);
+          playerSeekTo(clip.startSeconds);
         }
       }
-      state.ytPlayer.playVideo();
+      playerPlay();
     }
   });
 
@@ -1540,11 +1783,12 @@ Reglas estrictas:
 
   els.clipProgressTrack.addEventListener('click', (e) => {
     const clip = getActiveClip();
-    if (!clip || !state.ytPlayer || !state.playerReady) return;
+    if (!clip) return;
+    if (!isDirectSource() && (!state.ytPlayer || !state.playerReady)) return;
     const rect = els.clipProgressTrack.getBoundingClientRect();
     const pct = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
     const target = clip.startSeconds + pct * (clip.endSeconds - clip.startSeconds);
-    state.ytPlayer.seekTo(target, true);
+    playerSeekTo(target);
   });
 
   els.timelineTrack.addEventListener('click', (e) => {
@@ -1564,14 +1808,14 @@ Reglas estrictas:
         const next = Math.max(0, Math.min(clip.endSeconds - 3, clip.startSeconds + delta));
         clip.startSeconds = next;
         clip.startTime = formatTime(next);
-        if (state.ytPlayer && state.playerReady) state.ytPlayer.seekTo(next, true);
+        playerSeekTo(next);
       } else {
         const next = Math.min(maxDur, Math.max(clip.startSeconds + 3, clip.endSeconds + delta));
         clip.endSeconds = next;
         clip.endTime = formatTime(next);
       }
       clip.durationSeconds = clip.endSeconds - clip.startSeconds;
-      clip.youtubeUrl = `https://youtu.be/${state.videoId}?t=${clip.startSeconds}`;
+      clip.youtubeUrl = isDirectSource() ? state.canonicalUrl : `https://youtu.be/${state.videoId}?t=${clip.startSeconds}`;
       renderInspector();
       renderClipsList();
       renderTimelineMarkers();

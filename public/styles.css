@@ -839,10 +839,16 @@ button:disabled {
 }
 
 .player-viewport iframe,
-#yt-player {
+#yt-player,
+#html5-player {
   width: 100%;
   height: 100%;
   border: 0;
+  background: #000;
+}
+
+#html5-player {
+  object-fit: cover;
 }
 
 /* Scale 16:9 YouTube iframe cleanly to fill vertical 9:16 crop preview */
@@ -853,6 +859,18 @@ button:disabled {
   width: 316%;
   height: 100%;
   transform: translate(-50%, -50%);
+}
+
+.clip-thumb-placeholder {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 0.7rem;
+  font-weight: 600;
 }
 
 .dot-sep {
