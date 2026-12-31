@@ -8,9 +8,56 @@ const { promisify } = require('util');
 
 const execFileAsync = promisify(execFile);
 
+// Load local .env safely without external deps (never overrides existing env vars)
+const envPath = path.join(__dirname, '.env');
+if (fs.existsSync(envPath)) {
+  const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eq = trimmed.indexOf('=');
+    if (eq === -1) continue;
+    const k = trimmed.slice(0, eq).trim();
+    const v = trimmed.slice(eq + 1).trim().replace(/^["']|["']$/g, '');
+    if (k && !(k in process.env)) process.env[k] = v;
+  }
+}
+
 const app = express();
 const PORT = parseInt(process.env.PORT || '8080', 10);
 const HOST = process.env.K_SERVICE ? '0.0.0.0' : '127.0.0.1';
+
+// Allow GitHub Pages frontend and local previews to call this API securely
+const ALLOWED_ORIGIN_RE = /^https:\/\/([a-z0-9-]+\.)?github\.io$|^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i;
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin && ALLOWED_ORIGIN_RE.test(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  }
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  next();
+});
+
+// Simple in-memory rate limiter for /api/analyze (protects shared server API key)
+const rateBuckets = new Map();
+function checkRateLimit(req, res, next) {
+  const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'anon').split(',')[0].trim();
+  const now = Date.now();
+  const windowMs = 60_000;
+  const maxReqs = parseInt(process.env.RATE_LIMIT_PER_MIN || '6', 10);
+  const hits = (rateBuckets.get(ip) || []).filter((t) => now - t < windowMs);
+  if (hits.length >= maxReqs) {
+    return res.status(429).json({
+      error: 'Demasiadas solicitudes seguidas. Espera un minuto antes de analizar otro video.'
+    });
+  }
+  hits.push(now);
+  rateBuckets.set(ip, hits);
+  next();
+}
 
 app.use(express.json({ limit: '2mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
@@ -436,7 +483,7 @@ async function discoverAvailableModels(apiKey) {
   }
 }
 
-app.post('/api/analyze', async (req, res) => {
+app.post('/api/analyze', checkRateLimit, async (req, res) => {
   const {
     url,
     apiKey: clientApiKey,
