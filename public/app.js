@@ -758,8 +758,8 @@ Reglas estrictas:
       return;
     }
     if (detected.type === 'gdrive' || detected.type === 'direct') {
+      els.sourceThumb.hidden = true;
       els.sourceThumb.removeAttribute('src');
-      els.sourceThumb.style.background = '#1b1e24';
       els.sourceId.textContent = detected.type === 'gdrive' ? 'Google Drive (público)' : 'Enlace directo MP4';
       els.sourceAuthor.textContent = detected.type === 'gdrive' ? 'Google Drive' : 'Video directo';
       els.sourceTitle.textContent = detected.type === 'gdrive'
@@ -771,6 +771,7 @@ Reglas estrictas:
 
     const id = detected.id;
     const canonical = `https://www.youtube.com/watch?v=${id}`;
+    els.sourceThumb.hidden = false;
     els.sourceThumb.style.background = '#000';
     els.sourceThumb.src = `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
     els.sourceId.textContent = `ID: ${id}`;
@@ -1393,10 +1394,11 @@ Reglas estrictas:
       const outName = `${String(i + 1).padStart(2, '0')}_${slugify(clip.title)}.mp4`;
       progressFill.style.width = `${20 + Math.round((i / clips.length) * 78)}%`;
       progressText.textContent = `Descargando MP4 ${i + 1} de ${clips.length}: ${clip.title}`;
+      const duration = Math.max(1, Math.round(clip.endSeconds - clip.startSeconds));
       await ff.exec([
         '-ss', formatFfmpegTime(clip.startSeconds),
-        '-to', formatFfmpegTime(clip.endSeconds),
         '-i', inputName,
+        '-t', String(duration),
         '-c', 'copy',
         '-avoid_negative_ts', 'make_zero',
         '-movflags', '+faststart',
@@ -1404,7 +1406,7 @@ Reglas estrictas:
         outName
       ]);
       const data = await ff.readFile(outName);
-      const blob = new Blob([data.buffer], { type: 'video/mp4' });
+      const blob = new Blob([data], { type: 'video/mp4' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;

@@ -487,7 +487,7 @@ function getResponseSchema() {
   };
 }
 
-function normalizeClipsResult(parsed, videoId) {
+function normalizeClipsResult(parsed, videoId, source = null) {
   const rawClips = Array.isArray(parsed?.clips) ? parsed.clips : [];
   let maxEnd = 0;
 
@@ -523,7 +523,9 @@ function normalizeClipsResult(parsed, videoId) {
       viralScore: score,
       caption: String(c.caption || c.title || '').trim(),
       hashtags,
-      youtubeUrl: `https://youtu.be/${videoId}?t=${startSec}`
+      youtubeUrl: source && source.type !== 'youtube'
+        ? source.canonicalUrl
+        : `https://youtu.be/${videoId}?t=${startSec}`
     };
   });
 
@@ -940,7 +942,7 @@ app.post('/api/analyze', checkRateLimit, async (req, res) => {
       }
     }
 
-    const normalized = normalizeClipsResult(outcome.parsed, videoId);
+    const normalized = normalizeClipsResult(outcome.parsed, videoId, source);
     res.json({
       ok: true,
       sourceType: source.type,
