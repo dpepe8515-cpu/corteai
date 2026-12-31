@@ -289,6 +289,12 @@
     cmdAspect: $('cmd-aspect'),
     singleCmdOutput: $('single-cmd-output'),
     btnCopySingleCmd: $('btn-copy-single-cmd'),
+    localMp4Input: $('local-mp4-input'),
+    localCutterLabel: $('local-cutter-label'),
+    wasmProgressBox: $('wasm-progress-box'),
+    wasmProgressText: $('wasm-progress-text'),
+    wasmProgressFill: $('wasm-progress-fill'),
+    btnCopyTermux: $('btn-copy-termux'),
     btnDlSh: $('btn-dl-sh'),
     btnDlBat: $('btn-dl-bat'),
     btnDlChapters: $('btn-dl-chapters'),
@@ -1113,10 +1119,122 @@ Reglas estrictas:
     return lines.join('\n');
   }
 
+  function buildTermuxCommand() {
+    const clips = getSelectedClipsForExport();
+    const aspect = els.cmdAspect.value;
+    const folder = `~/storage/downloads/clips_${state.videoId}`;
+    const cmds = clips.map((c, idx) => {
+      const prefix = `${String(idx + 1).padStart(2, '0')}_`;
+      const start = formatFfmpegTime(c.startSeconds);
+      const end = formatFfmpegTime(c.endSeconds);
+      const out = `${prefix}${slugify(c.title)}.mp4`;
+      const url = `https://www.youtube.com/watch?v=${state.videoId}`;
+      if (aspect === '9:16') {
+        const tmp = `tmp_${idx + 1}.mp4`;
+        return `yt-dlp -f "bv*[ext=mp4][height<=1080]+ba[ext=m4a]/b[ext=mp4]" --download-sections "*${start}-${end}" --force-keyframes-at-cuts --merge-output-format mp4 -o "${tmp}" "${url}" && ffmpeg -y -i "${tmp}" -vf "crop=ih*9/16:ih:(iw-ih*9/16)/2:0,scale=1080:1920" -c:v libx264 -preset veryfast -crf 22 -c:a aac "${out}" && rm -f "${tmp}"`;
+      }
+      return `yt-dlp -f "bv*[ext=mp4][height<=1080]+ba[ext=m4a]/b[ext=mp4]" --download-sections "*${start}-${end}" --force-keyframes-at-cuts --merge-output-format mp4 -o "${out}" "${url}"`;
+    });
+    return `termux-setup-storage && pkg update -y && pkg install python ffmpeg -y && pip install -U yt-dlp && mkdir -p ${folder} && cd ${folder} && ${cmds.join(' && ')}`;
+  }
+
+  // Lazy-loaded single-threaded FFmpeg WASM cutter (NO COOP/COEP needed, keeps YouTube iframe working)
+  let ffmpegInstance = null;
+  async function loadFfmpegWasm() {
+    if (ffmpegInstance) return ffmpegInstance;
+    const [{ FFmpeg }, { toBlobURL, fetchFile }] = await Promise.all([
+      import('https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/esm/index.js'),
+      import('https://cdn.jsdelivr.net/npm/@ffmpeg/util@0.12.1/dist/esm/index.js')
+    ]);
+    const ff = new FFmpeg();
+    const baseURL = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/esm';
+    await ff.load({
+      coreURL: await toBlobURL(`${baseURL}/ffmpeg-core.js`, 'text/javascript'),
+      wasmURL: await toBlobURL(`${baseURL}/ffmpeg-core.wasm`, 'application/wasm')
+    });
+    ffmpegInstance = { ff, fetchFile };
+    return ffmpegInstance;
+  }
+
+  async function handleLocalMp4Cut(file) {
+    const clips = getSelectedClipsForExport();
+    if (!file || !clips.length) return;
+    els.wasmProgressBox.hidden = false;
+    els.wasmProgressFill.style.width = '5%';
+    els.wasmProgressText.textContent = 'Cargando motor de corte MP4 (solo la primera vez)...';
+    els.localCutterLabel.textContent = 'Cortando...';
+
+    try {
+      const { ff, fetchFile } = await loadFfmpegWasm();
+      const inputExt = (file.name.split('.').pop() || 'mp4').toLowerCase().replace(/[^a-z0-9]/g, '') || 'mp4';
+      const inputName = `source.${inputExt}`;
+      els.wasmProgressText.textContent = 'Leyendo tu archivo de video en el navegador...';
+      els.wasmProgressFill.style.width = '18%';
+      await ff.writeFile(inputName, await fetchFile(file));
+
+      let done = 0;
+      for (let i = 0; i < clips.length; i += 1) {
+        const clip = clips[i];
+        const outName = `${String(i + 1).padStart(2, '0')}_${slugify(clip.title)}.mp4`;
+        const pct = 20 + Math.round((i / clips.length) * 78);
+        els.wasmProgressFill.style.width = `${pct}%`;
+        els.wasmProgressText.textContent = `Cortando short ${i + 1} de ${clips.length}: ${clip.title}`;
+
+        const args = [
+          '-ss', formatFfmpegTime(clip.startSeconds),
+          '-to', formatFfmpegTime(clip.endSeconds),
+          '-i', inputName,
+          '-c', 'copy',
+          '-avoid_negative_ts', 'make_zero',
+          '-movflags', '+faststart',
+          '-y',
+          outName
+        ];
+        await ff.exec(args);
+        const data = await ff.readFile(outName);
+        const blob = new Blob([data.buffer], { type: 'video/mp4' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = outName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+        try { await ff.deleteFile(outName); } catch { /* noop */ }
+        done += 1;
+        await new Promise((r) => setTimeout(r, 450));
+      }
+      try { await ff.deleteFile(inputName); } catch { /* noop */ }
+
+      els.wasmProgressFill.style.width = '100%';
+      els.wasmProgressText.textContent = `¡Listo! Se descargaron ${done} videos MP4 por separado (1 por 1).`;
+      showToast(`${done} videos MP4 descargados`);
+    } catch (err) {
+      els.wasmProgressText.textContent = `Error cortando el video: ${err.message || 'formato no compatible'}`;
+      showToast('No se pudo cortar ese archivo de video');
+    } finally {
+      els.localCutterLabel.textContent = 'Elegir MP4 y cortar';
+      els.localMp4Input.value = '';
+    }
+  }
+
   let isBatchDownloading = false;
   async function downloadAllClips(autoTriggered = false) {
     const clips = getSelectedClipsForExport();
     if (!clips.length || isBatchDownloading) return;
+
+    // When running in the cloud (YouTube blocks server-side downloads), NEVER auto-download a .sh text script!
+    // Open the clean MP4 options modal so the user can pick 1-by-1 real MP4 cutting or Termux/PC commands.
+    if (!state.canCutMp4) {
+      updateMp4StatusBanner();
+      openModal(els.modalExport);
+      if (autoTriggered) {
+        showToast(`${clips.length} clips listos — elige cómo bajar los MP4 1 por 1`);
+      }
+      return;
+    }
+
     isBatchDownloading = true;
     els.btnDownloadAll.disabled = true;
     els.btnTopDownloadAll.disabled = true;
@@ -1124,66 +1242,47 @@ Reglas estrictas:
     els.dlProgressFill.style.width = '5%';
 
     try {
-      // When local backend has yt-dlp + ffmpeg, download each REAL .mp4 clip separately (NO ZIP!)
-      if (state.canCutMp4) {
-        let done = 0;
-        for (let i = 0; i < clips.length; i += 1) {
-          const clip = clips[i];
-          els.dlProgressText.textContent = `Descargando MP4 ${i + 1} de ${clips.length}: ${clip.title}`;
-          els.dlProgressFill.style.width = `${Math.round((i / clips.length) * 100)}%`;
-          try {
-            const res = await fetch(apiUrl('/api/cut-clip'), {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                url: state.canonicalUrl,
-                startSeconds: clip.startSeconds,
-                endSeconds: clip.endSeconds,
-                title: clip.title,
-                aspect: state.aspect
-              })
-            });
-            if (!res.ok) throw new Error('cut failed');
-            const blob = await res.blob();
-            const dlUrl = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = dlUrl;
-            a.download = `${String(i + 1).padStart(2, '0')}_${slugify(clip.title)}.mp4`;
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-            setTimeout(() => URL.revokeObjectURL(dlUrl), 3000);
-            done += 1;
-          } catch {
-            // Keep going for the remaining clips
-          }
-          await new Promise((r) => setTimeout(r, 350));
+      let done = 0;
+      for (let i = 0; i < clips.length; i += 1) {
+        const clip = clips[i];
+        els.dlProgressText.textContent = `Descargando MP4 ${i + 1} de ${clips.length}: ${clip.title}`;
+        els.dlProgressFill.style.width = `${Math.round((i / clips.length) * 100)}%`;
+        try {
+          const res = await fetch(apiUrl('/api/cut-clip'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              url: state.canonicalUrl,
+              startSeconds: clip.startSeconds,
+              endSeconds: clip.endSeconds,
+              title: clip.title,
+              aspect: state.aspect
+            })
+          });
+          if (!res.ok) throw new Error('cut failed');
+          const blob = await res.blob();
+          const dlUrl = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = dlUrl;
+          a.download = `${String(i + 1).padStart(2, '0')}_${slugify(clip.title)}.mp4`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(dlUrl), 3000);
+          done += 1;
+        } catch {
+          // Continue with remaining clips
         }
-        els.dlProgressFill.style.width = '100%';
-        if (done > 0) {
-          els.dlProgressText.textContent = `¡Listo! Se descargaron ${done} videos MP4 por separado (sin ZIP).`;
-          showToast(`${done} archivos MP4 descargados`);
-          return;
-        }
+        await new Promise((r) => setTimeout(r, 400));
       }
-
-      // On cloud hosts, YouTube blocks datacenter downloads (anti-bot check).
-      // Download a single direct OS script (NO ZIP) that saves all 10 individual real .mp4 files on the user's PC.
-      const isWindows = /Win/i.test(navigator.userAgent || '');
-      const shell = isWindows ? 'bat' : 'sh';
-      const filename = isWindows
-        ? `descargar_${clips.length}_mp4_${state.videoId}.bat`
-        : `descargar_${clips.length}_mp4_${state.videoId}.sh`;
-      const mime = isWindows ? 'application/x-bat' : 'text/x-shellscript';
-      downloadFile(filename, generateBatchScript(shell), mime);
-
       els.dlProgressFill.style.width = '100%';
-      els.dlProgressText.textContent = isWindows
-        ? `Script descargado (${filename}): doble clic para bajar los ${clips.length} MP4 reales sin ZIP.`
-        : `Script descargado (${filename}): ejecuta "bash ${filename}" para bajar los ${clips.length} MP4 reales sin ZIP.`;
-      showToast(autoTriggered
-        ? `YouTube bloquea descargas desde la nube: se bajó el script para obtener los ${clips.length} MP4`
-        : `Script directo descargado (crea los ${clips.length} MP4 por separado)`);
+      if (done > 0) {
+        els.dlProgressText.textContent = `¡Listo! Se descargaron ${done} videos MP4 por separado (1 por 1).`;
+        showToast(`${done} videos MP4 descargados`);
+      } else {
+        els.dlProgressText.textContent = 'No se pudo descargar desde YouTube en este equipo. Usa las opciones MP4.';
+        openModal(els.modalExport);
+      }
     } finally {
       isBatchDownloading = false;
       els.btnDownloadAll.disabled = false;
@@ -1570,6 +1669,15 @@ Reglas estrictas:
   els.cmdAspect.addEventListener('change', updateSingleCommandBox);
   els.btnCopySingleCmd.addEventListener('click', () => {
     copyText(els.singleCmdOutput.textContent, 'Comando copiado');
+  });
+
+  els.localMp4Input.addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    if (file) handleLocalMp4Cut(file);
+  });
+
+  els.btnCopyTermux.addEventListener('click', () => {
+    copyText(buildTermuxCommand(), 'Comando para Android (Termux) copiado');
   });
 
   els.btnDlSh.addEventListener('click', () => {

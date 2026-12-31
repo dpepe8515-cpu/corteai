@@ -115,7 +115,7 @@
       <div class="auto-dl-row">
         <label class="auto-dl-toggle">
           <input type="checkbox" id="opt-auto-download" checked />
-          <span>Descargar los archivos automáticamente al terminar de analizar</span>
+          <span>Abrir descarga MP4 (1 por 1) al terminar de analizar</span>
         </label>
       </div>
 
@@ -456,13 +456,28 @@
       </div>
       <div class="modal-body">
         <div class="mp4-status-banner" id="mp4-status-banner">
-          <strong id="mp4-status-title">Comprobando herramientas de corte MP4...</strong>
+          <strong id="mp4-status-title">Cómo bajar los 10 MP4 reales (1 por 1, sin ZIP)</strong>
           <p id="mp4-status-desc"></p>
+        </div>
+
+        <div class="local-cutter-card">
+          <div>
+            <strong>¿Ya tienes el MP4 en tu celular o PC?</strong>
+            <span>Selecciónalo y corto los 10 clips reales en <code>.mp4</code> aquí mismo (1 por 1, sin subirlo ni ZIP).</span>
+          </div>
+          <label class="btn-primary btn-sm local-cutter-btn" for="local-mp4-input">
+            <span id="local-cutter-label">Elegir MP4 y cortar</span>
+          </label>
+          <input type="file" id="local-mp4-input" accept="video/mp4,video/webm,video/quicktime" hidden />
+          <div class="dl-progress-box full-span" id="wasm-progress-box" hidden>
+            <div class="dl-progress-text mono" id="wasm-progress-text">Preparando cortador MP4...</div>
+            <div class="dl-progress-bar"><span id="wasm-progress-fill"></span></div>
+          </div>
         </div>
 
         <div class="field">
           <div class="detail-label-row">
-            <label for="single-cmd-output">Comando exacto para el clip actual (<span id="cmd-clip-name">Clip</span>)</label>
+            <label for="single-cmd-output">Comando para bajar el clip actual en MP4 (<span id="cmd-clip-name">Clip</span>)</label>
             <div class="inline-actions">
               <select id="cmd-aspect" aria-label="Formato del MP4">
                 <option value="16:9">Original 16:9</option>
@@ -475,13 +490,17 @@
         </div>
 
         <div class="export-grid">
-          <button type="button" class="export-card" id="btn-dl-sh">
-            <strong>Script Mac / Linux (.sh)</strong>
-            <span>Corta todos los clips seleccionados en MP4 real con yt-dlp + ffmpeg.</span>
+          <button type="button" class="export-card" id="btn-copy-termux">
+            <strong>Android (Termux · 1 comando)</strong>
+            <span>Copia el comando que baja los 10 MP4 reales directo a tu carpeta Descargas.</span>
           </button>
           <button type="button" class="export-card" id="btn-dl-bat">
-            <strong>Script Windows (.bat)</strong>
-            <span>Doble clic en tu PC para descargar y cortar todos los clips reales.</span>
+            <strong>PC Windows (.bat)</strong>
+            <span>Descarga el script para cortar los 10 MP4 reales en Windows.</span>
+          </button>
+          <button type="button" class="export-card" id="btn-dl-sh">
+            <strong>PC Mac / Linux (.sh)</strong>
+            <span>Descarga el script para cortar los 10 MP4 reales en Mac o Linux.</span>
           </button>
           <button type="button" class="export-card" id="btn-dl-chapters">
             <strong>Capítulos YouTube (.txt)</strong>
