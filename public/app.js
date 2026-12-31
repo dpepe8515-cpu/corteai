@@ -5,10 +5,10 @@
   const STORAGE_KEY_MODEL = 'corteai_gemini_model';
 
   const FREE_MODEL_IDS = [
-    'gemini-helium',
+    'gemini-3.5-flash-lite',
     'gemini-4-hydrogen',
     'gemini-3.8-flash',
-    'gemini-3.5-flash-lite'
+    'gemini-helium'
   ];
   const GEMINI_4_FAMILY = new Set(['gemini-helium', 'gemini-4-hydrogen']);
 
@@ -153,10 +153,11 @@
 
   const state = {
     apiKey: localStorage.getItem(STORAGE_KEY_API) || '',
-    model: localStorage.getItem(STORAGE_KEY_MODEL) || 'gemini-helium',
+    model: localStorage.getItem(STORAGE_KEY_MODEL) || 'gemini-3.5-flash-lite',
     hasBackend: false,
     hasServerGeminiKey: false,
     canCutMp4: false,
+    embeddable: true,
     videoId: null,
     canonicalUrl: '',
     videoTitle: '',
@@ -517,7 +518,9 @@ Reglas estrictas:
         : parseTimestampToSeconds(c.endTime);
       if (endSec <= startSec) endSec = startSec + 30;
       if (endSec > maxEnd) maxEnd = endSec;
-      const score = Math.min(100, Math.max(1, Math.round(Number(c.viralScore) || 80)));
+      let rawScore = Math.round(Number(c.viralScore) || 82);
+      if (rawScore > 0 && rawScore <= 10) rawScore *= 10;
+      const score = Math.min(100, Math.max(1, rawScore));
       const hashtags = Array.isArray(c.hashtags)
         ? c.hashtags.map((h) => (String(h).startsWith('#') ? String(h) : `#${String(h).replace(/\s+/g, '')}`)).slice(0, 6)
         : [];
@@ -731,6 +734,7 @@ Reglas estrictas:
           if (res.ok) {
             const meta = await res.json();
             if (meta.videoId !== extractYouTubeId(els.urlInput.value)) return;
+            state.embeddable = meta.embeddable !== false;
             els.sourceTitle.textContent = meta.title || 'Video de YouTube listo';
             if (meta.author) els.sourceAuthor.textContent = meta.author;
             if (meta.thumbnailUrl) els.sourceThumb.src = meta.thumbnailUrl;
@@ -1252,8 +1256,16 @@ Reglas estrictas:
             transcript
           })
         });
-        const body = await res.json();
-        if (!res.ok) throw new Error(body.error || `Error HTTP ${res.status}`);
+        const rawBody = await res.text();
+        let body = null;
+        try { body = JSON.parse(rawBody); } catch { /* noop */ }
+        if (!res.ok) {
+          const fallbackMsg = res.status === 504
+            ? 'El servidor tardó demasiado en responder (504). Intenta de nuevo: ahora el modo rápido responde en segundos.'
+            : `Error del servidor (HTTP ${res.status}). Intenta de nuevo.`;
+          throw new Error(body?.error || fallbackMsg);
+        }
+        if (!body) throw new Error('Respuesta inesperada del servidor. Intenta de nuevo.');
         data = body;
       } else {
         // Direct browser mode
@@ -1270,7 +1282,11 @@ Reglas estrictas:
       if (!els.sourcePreview.hidden && els.sourceTitle.textContent && !/Obteniendo|listo$/i.test(els.sourceTitle.textContent)) {
         data.videoTitle = els.sourceTitle.textContent;
       }
+      els.transcriptWrap.hidden = true;
       loadResultsIntoStudio(data);
+      if (state.embeddable === false) {
+        els.playbackStateLabel.textContent = 'Video sin insertado en webs externas · usa "Abrir en YouTube ↗"';
+      }
       if (els.optAutoDownload && els.optAutoDownload.checked) {
         await downloadAllClips(true);
       } else {

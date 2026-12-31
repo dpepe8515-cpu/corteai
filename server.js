@@ -62,12 +62,12 @@ function checkRateLimit(req, res, next) {
 app.use(express.json({ limit: '2mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
-// Supported free-tier Gemini models (Dec 2026)
+// Supported free-tier Gemini models (ordered fastest-first to prevent timeouts on long videos)
 const FREE_MODELS = [
-  { id: 'gemini-helium', label: 'Gemini Helium (Recomendado · Gratis)', tier: 'free' },
+  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (Ultra rápido · Gratis)', tier: 'free' },
   { id: 'gemini-4-hydrogen', label: 'Gemini Hydrogen (Rápido · Gratis)', tier: 'free' },
   { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (Gratis)', tier: 'free' },
-  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (Ultra ligero · Gratis)', tier: 'free' }
+  { id: 'gemini-helium', label: 'Gemini Helium (Gratis)', tier: 'free' }
 ];
 
 // Models where thinkingLevel='minimal' is rejected by the API
@@ -218,10 +218,10 @@ Reglas estrictas:
 2. NO inventes marcas de tiempo que superen la duración real del video. Verifica cuidadosamente el tiempo exacto en formato MM:SS (o HH:MM:SS si el video dura 1 hora o más) y en segundos enteros exactos.
 3. No superpongas clips idénticos; cubre partes distintas e interesantes a lo largo del video.
 4. Escribe los títulos, ganchos, explicaciones, citas y captions en ${langLabel}.
-5. Asigna un puntaje de potencial viral/interés (viralScore) realista entre 65 y 99.
+5. Asigna un puntaje de potencial viral/interés (viralScore) como entero entre 65 y 99 (NO uses escala de 1 a 10).
 6. En "quote", incluye una frase breve o resumen fiel de lo que realmente se dice o sucede en ese fragmento.
 7. En "category", usa una sola etiqueta corta (ej: "Gancho", "Consejo", "Momento clave", "Humor", "Reacción", "Polémica", "Historia", "Dato clave").
-8. Devuelve el "videoDurationSeconds" estimado real del video completo.${customInstructions ? `\nInstrucción adicional del usuario: ${customInstructions}` : ''}`;
+8. Devuelve el "videoDurationSeconds" real en segundos totales (ej: si dura 13:18 son 798 segundos, NO 1318).${customInstructions ? `\nInstrucción adicional del usuario: ${customInstructions}` : ''}`;
 }
 
 function getResponseSchema() {
@@ -229,7 +229,7 @@ function getResponseSchema() {
     type: 'OBJECT',
     properties: {
       videoTitle: { type: 'STRING', description: 'Título o tema principal detectado del video' },
-      videoDurationSeconds: { type: 'INTEGER', description: 'Duración total aproximada del video en segundos' },
+      videoDurationSeconds: { type: 'INTEGER', description: 'Duración total aproximada del video en segundos reales' },
       summary: { type: 'STRING', description: 'Resumen conciso del video en 1-2 oraciones' },
       clips: {
         type: 'ARRAY',
@@ -245,7 +245,7 @@ function getResponseSchema() {
             reason: { type: 'STRING', description: 'Por qué esta parte es interesante o viral' },
             quote: { type: 'STRING', description: 'Frase textual o resumen fiel de lo que ocurre en este segmento' },
             category: { type: 'STRING', description: 'Etiqueta corta de categoría' },
-            viralScore: { type: 'INTEGER', description: 'Puntuación de 1 a 100 según potencial de retención' },
+            viralScore: { type: 'INTEGER', description: 'Puntuación entera de 65 a 99 según potencial de retención' },
             caption: { type: 'STRING', description: 'Texto listo para publicar el clip' },
             hashtags: {
               type: 'ARRAY',
@@ -263,7 +263,7 @@ function getResponseSchema() {
 
 function normalizeClipsResult(parsed, videoId) {
   const rawClips = Array.isArray(parsed?.clips) ? parsed.clips : [];
-  let maxEnd = Number(parsed?.videoDurationSeconds) || 0;
+  let maxEnd = 0;
 
   const clips = rawClips.map((c, idx) => {
     const startSec = Number.isFinite(Number(c.startSeconds)) && Number(c.startSeconds) >= 0
@@ -274,7 +274,10 @@ function normalizeClipsResult(parsed, videoId) {
       : parseTimestampToSeconds(c.endTime);
     if (endSec <= startSec) endSec = startSec + 30;
     if (endSec > maxEnd) maxEnd = endSec;
-    const score = Math.min(100, Math.max(1, Math.round(Number(c.viralScore) || 80)));
+    let rawScore = Math.round(Number(c.viralScore) || 82);
+    // Normalize 1-10 scores returned by lightweight models up to 1-100 scale
+    if (rawScore > 0 && rawScore <= 10) rawScore *= 10;
+    const score = Math.min(100, Math.max(1, rawScore));
     const hashtags = Array.isArray(c.hashtags)
       ? c.hashtags.map((h) => (String(h).startsWith('#') ? String(h) : `#${String(h).replace(/\s+/g, '')}`)).slice(0, 6)
       : [];
@@ -298,7 +301,12 @@ function normalizeClipsResult(parsed, videoId) {
     };
   });
 
-  // Sort default ranking order cleanly while preserving original order if tied
+  const reportedDur = Number(parsed?.videoDurationSeconds) || 0;
+  // Guard against MMSS mistakenly returned as integer (e.g., 13:17 -> 1317 when clips end near 780)
+  const finalDuration = reportedDur > 0 && reportedDur <= Math.max(maxEnd * 1.4, maxEnd + 180)
+    ? Math.max(reportedDur, maxEnd)
+    : maxEnd;
+
   const byScore = [...clips].sort((a, b) => b.viralScore - a.viralScore);
   byScore.forEach((clip, i) => {
     clip.rank = i + 1;
@@ -307,7 +315,7 @@ function normalizeClipsResult(parsed, videoId) {
   return {
     videoId,
     videoTitle: String(parsed?.videoTitle || '').trim(),
-    videoDurationSeconds: maxEnd,
+    videoDurationSeconds: finalDuration,
     summary: String(parsed?.summary || '').trim(),
     clips
   };
@@ -344,6 +352,7 @@ app.get('/api/metadata', async (req, res) => {
         canonicalUrl,
         title: null,
         author: null,
+        embeddable: oembedRes.status !== 401 && oembedRes.status !== 403,
         thumbnailUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
         thumbnailMaxUrl: `https://i.ytimg.com/vi/${videoId}/maxresdefault.jpg`
       });
@@ -355,6 +364,7 @@ app.get('/api/metadata', async (req, res) => {
       title: data.title || null,
       author: data.author_name || null,
       authorUrl: data.author_url || null,
+      embeddable: true,
       thumbnailUrl: data.thumbnail_url || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
       thumbnailMaxUrl: `https://i.ytimg.com/vi/${videoId}/maxresdefault.jpg`
     });
@@ -364,6 +374,7 @@ app.get('/api/metadata', async (req, res) => {
       canonicalUrl,
       title: null,
       author: null,
+      embeddable: true,
       thumbnailUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
       thumbnailMaxUrl: `https://i.ytimg.com/vi/${videoId}/maxresdefault.jpg`
     });
@@ -435,7 +446,7 @@ async function callGeminiOnce({ apiKey, model, parts, useThinking = true, useSch
       contents: [{ role: 'user', parts }],
       generationConfig
     }),
-    signal: AbortSignal.timeout(160_000)
+    signal: AbortSignal.timeout(55_000)
   });
 
   const rawText = await apiRes.text();
@@ -487,7 +498,7 @@ app.post('/api/analyze', checkRateLimit, async (req, res) => {
   const {
     url,
     apiKey: clientApiKey,
-    model: requestedModel = 'gemini-helium',
+    model: requestedModel = 'gemini-3.5-flash-lite',
     clipCount = 10,
     durationRange = 'medium',
     focus = 'viral',
@@ -504,12 +515,12 @@ app.post('/api/analyze', checkRateLimit, async (req, res) => {
   const apiKey = (clientApiKey && String(clientApiKey).trim()) || process.env.GEMINI_API_KEY;
   if (!apiKey) {
     return res.status(400).json({
-      error: 'Falta tu API Key gratuita de Google Gemini. Obtén una gratis en aistudio.google.com/apikey y pégala en la configuración.'
+      error: 'Falta tu API Key de Google Gemini.'
     });
   }
 
   const safeCount = Math.min(20, Math.max(3, parseInt(clipCount, 10) || 10));
-  const primaryModel = String(requestedModel || 'gemini-helium').trim().replace(/^models\//, '');
+  const preferredModel = String(requestedModel || 'gemini-3.5-flash-lite').trim().replace(/^models\//, '');
   const canonicalUrl = `https://www.youtube.com/watch?v=${videoId}`;
 
   const prompt = buildClipsPrompt({
@@ -520,10 +531,14 @@ app.post('/api/analyze', checkRateLimit, async (req, res) => {
     customInstructions: String(customInstructions || '').slice(0, 400)
   });
 
+  // Always try the ultra-fast model first on server requests to avoid Cloud Run 504 timeouts
   const modelQueue = [
-    primaryModel,
-    ...FREE_MODELS.map((m) => m.id).filter((id) => id !== primaryModel)
-  ];
+    'gemini-3.5-flash-lite',
+    preferredModel,
+    ...FREE_MODELS.map((m) => m.id)
+  ].filter((id, idx, arr) => id && arr.indexOf(id) === idx);
+
+  const deadlineAt = Date.now() + 150_000;
 
   const tryWithQueue = async (parts, modeLabel) => {
     let lastError = null;
@@ -531,6 +546,7 @@ app.post('/api/analyze', checkRateLimit, async (req, res) => {
     const queue = [...modelQueue];
 
     for (let i = 0; i < queue.length; i += 1) {
+      if (Date.now() > deadlineAt) break;
       const m = queue[i];
       if (tried.has(m)) continue;
       tried.add(m);
