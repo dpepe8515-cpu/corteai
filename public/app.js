@@ -191,6 +191,7 @@
     optFocus: $('opt-focus'),
     optLang: $('opt-lang'),
     optCustom: $('opt-custom'),
+    optAutoDownload: $('opt-auto-download'),
     optTranscript: $('opt-transcript'),
     transcriptWrap: $('transcript-wrap'),
     btnCloseTranscript: $('btn-close-transcript'),
@@ -260,6 +261,13 @@
     chkSelectAll: $('chk-select-all'),
     filterCategory: $('filter-category'),
     clipsList: $('clips-list'),
+    dlProgressBox: $('dl-progress-box'),
+    dlProgressText: $('dl-progress-text'),
+    dlProgressFill: $('dl-progress-fill'),
+    btnDownloadAll: $('btn-download-all'),
+    btnDownloadAllLabel: $('btn-download-all-label'),
+    btnTopDownloadAll: $('btn-top-download-all'),
+    btnTopDownloadAllLabel: $('btn-top-download-all-label'),
     btnBatchScript: $('btn-batch-script'),
     btnExportOpen: $('btn-export-open'),
     btnKeyOpen: $('btn-key-open'),
@@ -394,16 +402,16 @@
   function closeModal(el) { el.hidden = true; }
 
   function updateKeyIndicator() {
-    const configured = Boolean(state.apiKey) || state.hasServerGeminiKey;
-    els.keyStatusDot.classList.toggle('ready', configured);
-    if (state.apiKey) {
-      els.keyStatusLabel.textContent = state.model.replace('gemini-', 'Gemini ');
-    } else if (state.hasServerGeminiKey) {
-      els.keyStatusLabel.textContent = 'IA lista · Sin clave';
-    } else {
-      els.keyStatusLabel.textContent = 'API Key gratis';
+    if (state.hasServerGeminiKey) {
+      els.btnKeyOpen.hidden = true;
+      els.serverKeyHint.hidden = false;
+      return;
     }
-    els.serverKeyHint.hidden = !state.hasServerGeminiKey;
+    const configured = Boolean(state.apiKey);
+    els.btnKeyOpen.hidden = false;
+    els.keyStatusDot.classList.toggle('ready', configured);
+    els.keyStatusLabel.textContent = configured ? 'API conectada' : 'Configurar API';
+    els.serverKeyHint.hidden = true;
   }
 
   async function copyText(text, successMsg = 'Copiado al portapapeles') {
@@ -873,12 +881,17 @@ Reglas estrictas:
   }
 
   function updateStudioStats() {
+    const selectedCount = state.selectedIds.size || state.clips.length;
+    const dlLabel = `Descargar los ${selectedCount} archivos`;
     els.statCount.textContent = String(state.clips.length);
     els.statDuration.textContent = formatTime(state.videoDurationSeconds);
     els.statSelected.textContent = String(state.selectedIds.size);
     els.timelineTotalLabel.textContent = formatTime(state.videoDurationSeconds);
     els.chkSelectAll.checked = state.clips.length > 0 && state.selectedIds.size === state.clips.length;
     els.btnExportOpen.disabled = state.clips.length === 0;
+    els.btnTopDownloadAll.hidden = state.clips.length === 0;
+    els.btnTopDownloadAllLabel.textContent = dlLabel;
+    els.btnDownloadAllLabel.textContent = dlLabel;
   }
 
   function populateCategoryFilter() {
@@ -1011,14 +1024,9 @@ Reglas estrictas:
     els.emptyGuide.hidden = true;
     els.studio.hidden = false;
 
-    const modeSuffix = data.analysisMode === 'transcript-auto'
-      ? ' · subtítulos auto'
-      : data.analysisMode === 'transcript-manual'
-        ? ' · transcripción'
-        : '';
     els.resultModeTag.textContent = state.isDemo
       ? 'Vista previa de ejemplo'
-      : `IA Real · ${data.model || state.model}${modeSuffix}`;
+      : 'Clips reales listos';
     els.resultModeTag.classList.toggle('demo', state.isDemo);
     els.resultVideoTitle.textContent = state.videoTitle;
     els.resultVideoSummary.textContent = state.summary;
@@ -1101,6 +1109,274 @@ Reglas estrictas:
     return lines.join('\n');
   }
 
+  // Zero-dependency CRC32 + STORE ZIP writer (works on Cloud Run, GitHub Pages, and offline)
+  const CRC_TABLE = (() => {
+    const t = new Uint32Array(256);
+    for (let i = 0; i < 256; i += 1) {
+      let c = i;
+      for (let k = 0; k < 8; k += 1) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+      t[i] = c >>> 0;
+    }
+    return t;
+  })();
+
+  function crc32(bytes) {
+    let c = 0xFFFFFFFF;
+    for (let i = 0; i < bytes.length; i += 1) c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+    return (c ^ 0xFFFFFFFF) >>> 0;
+  }
+
+  function buildZipBlob(files) {
+    const enc = new TextEncoder();
+    const localParts = [];
+    const centralParts = [];
+    let offset = 0;
+
+    for (const file of files) {
+      const nameBytes = enc.encode(file.name);
+      const dataBytes = file.bytes || enc.encode(file.content || '');
+      const crc = crc32(dataBytes);
+      const size = dataBytes.length;
+
+      // Local file header (30 bytes + name)
+      const localHeader = new ArrayBuffer(30 + nameBytes.length);
+      const lv = new DataView(localHeader);
+      lv.setUint32(0, 0x04034B50, true);
+      lv.setUint16(4, 20, true);
+      lv.setUint16(6, 0x0800, true); // UTF-8
+      lv.setUint16(8, 0, true); // STORE
+      lv.setUint16(10, 0, true);
+      lv.setUint16(12, 0, true);
+      lv.setUint32(14, crc, true);
+      lv.setUint32(18, size, true);
+      lv.setUint32(22, size, true);
+      lv.setUint16(26, nameBytes.length, true);
+      lv.setUint16(28, 0, true);
+      new Uint8Array(localHeader, 30).set(nameBytes);
+
+      localParts.push(new Uint8Array(localHeader), dataBytes);
+
+      // Central directory header (46 bytes + name)
+      const centralHeader = new ArrayBuffer(46 + nameBytes.length);
+      const cv = new DataView(centralHeader);
+      cv.setUint32(0, 0x02014B50, true);
+      cv.setUint16(4, 20, true);
+      cv.setUint16(6, 20, true);
+      cv.setUint16(8, 0x0800, true);
+      cv.setUint16(10, 0, true);
+      cv.setUint16(12, 0, true);
+      cv.setUint16(14, 0, true);
+      cv.setUint32(16, crc, true);
+      cv.setUint32(20, size, true);
+      cv.setUint32(24, size, true);
+      cv.setUint16(28, nameBytes.length, true);
+      cv.setUint16(30, 0, true);
+      cv.setUint16(32, 0, true);
+      cv.setUint16(34, 0, true);
+      cv.setUint16(36, 0, true);
+      cv.setUint32(38, 0, true);
+      cv.setUint32(42, offset, true);
+      new Uint8Array(centralHeader, 46).set(nameBytes);
+      centralParts.push(new Uint8Array(centralHeader));
+
+      offset += 30 + nameBytes.length + size;
+    }
+
+    const centralSize = centralParts.reduce((s, p) => s + p.length, 0);
+    const eocd = new ArrayBuffer(22);
+    const ev = new DataView(eocd);
+    ev.setUint32(0, 0x06054B50, true);
+    ev.setUint16(4, 0, true);
+    ev.setUint16(6, 0, true);
+    ev.setUint16(8, files.length, true);
+    ev.setUint16(10, files.length, true);
+    ev.setUint32(12, centralSize, true);
+    ev.setUint32(16, offset, true);
+    ev.setUint16(20, 0, true);
+
+    return new Blob([...localParts, ...centralParts, new Uint8Array(eocd)], { type: 'application/zip' });
+  }
+
+  function buildStandaloneClipHtml(clip, idx) {
+    const start = clip.startSeconds;
+    const end = clip.endSeconds;
+    const num = String(idx + 1).padStart(2, '0');
+    const safeTitle = escapeHtml(clip.title);
+    const safeHook = escapeHtml(clip.hook || '');
+    const safeCaption = escapeHtml(clip.caption || clip.title);
+    const tags = (clip.hashtags || []).map(escapeHtml).join(' ');
+    const ytLink = `https://youtu.be/${state.videoId}?t=${start}`;
+    return `<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Clip ${num} — ${safeTitle}</title>
+<style>
+  body{margin:0;background:#0c0d0f;color:#f4f3ef;font-family:system-ui,-apple-system,sans-serif;padding:24px;display:flex;justify-content:center}
+  main{max-width:860px;width:100%}
+  .badge{display:inline-block;background:#ff4d2e;color:#fff;font-weight:700;font-size:12px;padding:4px 10px;border-radius:5px;margin-bottom:10px}
+  h1{margin:0 0 12px;font-size:24px;line-height:1.2}
+  .frame{position:relative;aspect-ratio:16/9;background:#000;border-radius:12px;overflow:hidden;border:1px solid rgba(255,255,255,.14)}
+  iframe{width:100%;height:100%;border:0}
+  .card{margin-top:16px;padding:16px;background:#14161a;border:1px solid rgba(255,255,255,.08);border-radius:10px;line-height:1.5}
+  .muted{color:#9c9ea6;font-size:13px;text-transform:uppercase;letter-spacing:.05em;margin:0 0 4px}
+  a{display:inline-block;margin-top:14px;background:#ff4d2e;color:#fff;text-decoration:none;font-weight:600;padding:10px 16px;border-radius:8px}
+</style>
+</head>
+<body>
+<main>
+  <span class="badge">CLIP ${num} · ${clip.startTime} – ${clip.endTime} (${end - start}s)</span>
+  <h1>${safeTitle}</h1>
+  <div class="frame">
+    <iframe src="https://www.youtube.com/embed/${state.videoId}?start=${start}&end=${end}&rel=0&playsinline=1" allowfullscreen allow="autoplay; encrypted-media"></iframe>
+  </div>
+  <div class="card">
+    ${safeHook ? `<p class="muted">Gancho</p><p>${safeHook}</p>` : ''}
+    <p class="muted">Caption para redes</p>
+    <p>${safeCaption}<br><small style="color:#8ab4ff">${tags}</small></p>
+    <a href="${ytLink}" target="_blank" rel="noopener">Abrir en YouTube (${clip.startTime}) ↗</a>
+  </div>
+</main>
+</body>
+</html>`;
+  }
+
+  let isBatchDownloading = false;
+  async function downloadAllClips(autoTriggered = false) {
+    const clips = getSelectedClipsForExport();
+    if (!clips.length || isBatchDownloading) return;
+    isBatchDownloading = true;
+    els.btnDownloadAll.disabled = true;
+    els.btnTopDownloadAll.disabled = true;
+    els.dlProgressBox.hidden = false;
+    els.dlProgressFill.style.width = '5%';
+
+    try {
+      // If local backend has yt-dlp + ffmpeg, download REAL .mp4 files one by one automatically!
+      if (state.canCutMp4) {
+        let done = 0;
+        for (let i = 0; i < clips.length; i += 1) {
+          const clip = clips[i];
+          els.dlProgressText.textContent = `Descargando MP4 real ${i + 1} de ${clips.length}: ${clip.title}`;
+          els.dlProgressFill.style.width = `${Math.round((i / clips.length) * 100)}%`;
+          try {
+            const res = await fetch(apiUrl('/api/cut-clip'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                url: state.canonicalUrl,
+                startSeconds: clip.startSeconds,
+                endSeconds: clip.endSeconds,
+                title: clip.title,
+                aspect: state.aspect
+              })
+            });
+            if (!res.ok) throw new Error('cut failed');
+            const blob = await res.blob();
+            const dlUrl = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = dlUrl;
+            a.download = `${String(i + 1).padStart(2, '0')}_${slugify(clip.title)}.mp4`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(dlUrl), 3000);
+            done += 1;
+          } catch {
+            // Continue with next clip
+          }
+          await new Promise((r) => setTimeout(r, 350));
+        }
+        els.dlProgressFill.style.width = '100%';
+        els.dlProgressText.textContent = done
+          ? `¡Listo! Se descargaron ${done} de ${clips.length} videos MP4.`
+          : 'No se pudo bajar los MP4 desde este servidor. Generando paquete ZIP...';
+        if (done > 0) {
+          showToast(`${done} archivos MP4 descargados`);
+          return;
+        }
+      }
+
+      // Instant automatic ZIP bundle with all 10 individual real clip players + 1-click MP4 cutters
+      els.dlProgressText.textContent = `Empaquetando los ${clips.length} archivos en ZIP...`;
+      els.dlProgressFill.style.width = '45%';
+
+      const files = [];
+      clips.forEach((c, idx) => {
+        const num = String(idx + 1).padStart(2, '0');
+        files.push({
+          name: `clips/${num}_${slugify(c.title)}.html`,
+          content: buildStandaloneClipHtml(c, idx)
+        });
+      });
+
+      const chapters = [...clips]
+        .sort((a, b) => a.startSeconds - b.startSeconds)
+        .map((c) => `${c.startTime} ${c.title} (${c.endTime})`)
+        .join('\n');
+      const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+      const csvHeader = ['N°', 'Título', 'Inicio', 'Fin', 'Duración (s)', 'Categoría', 'Puntaje', 'Gancho', 'Caption', 'Hashtags', 'Link'].join(',');
+      const csvRows = clips.map((c, i) => [
+        i + 1, c.title, c.startTime, c.endTime, c.endSeconds - c.startSeconds,
+        c.category, c.viralScore, c.hook, c.caption, (c.hashtags || []).join(' '),
+        `https://youtu.be/${state.videoId}?t=${c.startSeconds}`
+      ].map(esc).join(','));
+
+      files.push({ name: 'DESCARGAR_MP4_WINDOWS.bat', content: generateBatchScript('bat') });
+      files.push({ name: 'DESCARGAR_MP4_MAC_LINUX.sh', content: generateBatchScript('sh') });
+      files.push({ name: 'capitulos_youtube.txt', content: chapters });
+      files.push({ name: 'clips_redes.csv', content: [csvHeader, ...csvRows].join('\n') });
+      files.push({
+        name: 'clips_datos.json',
+        content: JSON.stringify({
+          videoId: state.videoId,
+          videoUrl: state.canonicalUrl,
+          videoTitle: state.videoTitle,
+          summary: state.summary,
+          clips
+        }, null, 2)
+      });
+      files.push({
+        name: 'LEEME.txt',
+        content: [
+          `CorteAI - ${clips.length} clips reales de: ${state.videoTitle}`,
+          `Video original: ${state.canonicalUrl}`,
+          '',
+          '1. Carpeta "clips/": abre cualquiera de los archivos .html para ver ese fragmento real de YouTube al instante.',
+          '2. Para obtener los archivos .mp4 en HD en tu computadora:',
+          '   - Windows: doble clic en DESCARGAR_MP4_WINDOWS.bat (requiere yt-dlp y ffmpeg instalados).',
+          '   - Mac/Linux: ejecuta "bash DESCARGAR_MP4_MAC_LINUX.sh".',
+          '3. capitulos_youtube.txt y clips_redes.csv traen los tiempos, ganchos, captions y hashtags listos.',
+          ''
+        ].join('\n')
+      });
+
+      const zipBlob = buildZipBlob(files);
+      const url = URL.createObjectURL(zipBlob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `corteai_${clips.length}_archivos_${state.videoId}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+
+      els.dlProgressFill.style.width = '100%';
+      els.dlProgressText.textContent = `¡Descarga lista! (${clips.length} archivos + scripts MP4)`;
+      showToast(autoTriggered
+        ? `¡Listo! Se descargaron los ${clips.length} archivos automáticamente`
+        : `Paquete de ${clips.length} archivos descargado`);
+    } finally {
+      isBatchDownloading = false;
+      els.btnDownloadAll.disabled = false;
+      els.btnTopDownloadAll.disabled = false;
+      setTimeout(() => {
+        els.dlProgressBox.hidden = true;
+      }, 4500);
+    }
+  }
+
   // Analyze submit (dual mode: backend + direct browser on GitHub Pages)
   let elapsedSeconds = 0;
   function startElapsed() {
@@ -1141,8 +1417,8 @@ Reglas estrictas:
     els.emptyGuide.hidden = true;
     els.studio.hidden = true;
     els.analyzingPanel.hidden = false;
-    els.analyzingTitle.textContent = `Analizando ${els.sourceTitle.textContent && !els.sourcePreview.hidden ? `"${els.sourceTitle.textContent}"` : 'el video'} con ${state.model}...`;
-    els.analyzingSub.textContent = 'Gemini revisa el video real para ubicar los mejores momentos. Si un modelo está ocupado, cambia automáticamente a otro gratuito.';
+    els.analyzingTitle.textContent = `Analizando ${els.sourceTitle.textContent && !els.sourcePreview.hidden ? `"${els.sourceTitle.textContent}"` : 'el video'}...`;
+    els.analyzingSub.textContent = 'Buscando los mejores momentos del video real. Al terminar, tus archivos se descargarán automáticamente.';
     startElapsed();
 
     try {
@@ -1167,7 +1443,7 @@ Reglas estrictas:
         if (!res.ok) throw new Error(body.error || `Error HTTP ${res.status}`);
         data = body;
       } else {
-        // Direct browser mode (GitHub Pages!)
+        // Direct browser mode
         const prompt = buildClipsPrompt({ clipCount, durationRange, focus, language, customInstructions });
         data = await analyzeDirectInBrowser({
           videoId,
@@ -1182,7 +1458,11 @@ Reglas estrictas:
         data.videoTitle = els.sourceTitle.textContent;
       }
       loadResultsIntoStudio(data);
-      showToast(`${data.clips.length} clips reales detectados`);
+      if (els.optAutoDownload && els.optAutoDownload.checked) {
+        await downloadAllClips(true);
+      } else {
+        showToast(`${data.clips.length} clips reales detectados`);
+      }
     } catch (err) {
       const msg = err.message || 'No se pudo analizar el video.';
       const isKeyErr = /API Key/i.test(msg);
@@ -1420,6 +1700,8 @@ Reglas estrictas:
   });
 
   els.btnDownloadMp4.addEventListener('click', handleDownloadCurrentMp4);
+  els.btnDownloadAll.addEventListener('click', () => downloadAllClips(false));
+  els.btnTopDownloadAll.addEventListener('click', () => downloadAllClips(false));
   els.btnBatchScript.addEventListener('click', () => openModal(els.modalExport));
   els.btnExportOpen.addEventListener('click', () => openModal(els.modalExport));
 
@@ -1527,8 +1809,8 @@ Reglas estrictas:
     }
   });
 
-  // Init
+  // Init (keep key badge hidden until capabilities confirms a client key is actually needed)
   els.selectModel.value = state.model;
-  updateKeyIndicator();
+  els.btnKeyOpen.hidden = true;
   loadCapabilities();
 })();

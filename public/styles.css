@@ -383,6 +383,59 @@ button:disabled {
   margin-top: 12px;
 }
 
+.auto-dl-row {
+  margin-top: 10px;
+  padding: 0 2px;
+}
+
+.auto-dl-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.auto-dl-toggle input {
+  accent-color: var(--accent);
+  width: 15px;
+  height: 15px;
+  cursor: pointer;
+}
+
+.btn-sm {
+  font-size: 0.84rem;
+  padding: 8px 14px;
+}
+
+.dl-progress-box {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.dl-progress-text {
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+}
+
+.dl-progress-bar {
+  height: 6px;
+  background: var(--bg-base);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.dl-progress-bar span {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.2s ease;
+}
+
 .custom-prompt-wrap input {
   width: 100%;
   background: var(--bg-surface);
@@ -1313,6 +1366,9 @@ button:disabled {
 .queue-footer {
   padding: 12px 16px;
   border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 /* Modals */

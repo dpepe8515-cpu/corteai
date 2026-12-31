@@ -25,14 +25,19 @@
       </a>
 
       <div class="topbar-actions">
-        <button type="button" class="btn-ghost" id="btn-export-open" disabled>
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-          <span>Exportar clips</span>
+        <button type="button" class="btn-primary btn-sm" id="btn-top-download-all" hidden>
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+          <span id="btn-top-download-all-label">Descargar los 10 archivos</span>
         </button>
 
-        <button type="button" class="btn-key" id="btn-key-open">
+        <button type="button" class="btn-ghost" id="btn-export-open" disabled>
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+          <span>Más opciones</span>
+        </button>
+
+        <button type="button" class="btn-key" id="btn-key-open" hidden>
           <span class="key-dot" id="key-status-dot"></span>
-          <span id="key-status-label">API Key gratis</span>
+          <span id="key-status-label">Configurar API</span>
         </button>
       </div>
     </div>
@@ -107,6 +112,13 @@
         <button type="button" class="btn-link-subtle" id="btn-toggle-custom">+ Indicación extra</button>
       </div>
 
+      <div class="auto-dl-row">
+        <label class="auto-dl-toggle">
+          <input type="checkbox" id="opt-auto-download" checked />
+          <span>Descargar los archivos automáticamente al terminar de analizar</span>
+        </label>
+      </div>
+
       <div class="custom-prompt-wrap" id="custom-prompt-wrap" hidden>
         <input
           type="text"
@@ -175,12 +187,12 @@
         <article class="step-item">
           <span class="step-num mono">02</span>
           <h3>La IA elige 10 momentos</h3>
-          <p>Con tu clave gratuita de Google AI Studio, Gemini ubica inicio y fin exactos, gancho inicial, puntaje viral y caption listo.</p>
+          <p>La inteligencia artificial analiza el video real completo, ubica inicio y fin exactos, gancho inicial, puntaje viral y caption listo.</p>
         </article>
         <article class="step-item">
           <span class="step-num mono">03</span>
           <h3>Clips del video real</h3>
-          <p>Cada clip reproduce exactamente esa parte del video original de YouTube. Ajusta segundos al gusto y descárgalos en MP4 real.</p>
+          <p>Cada clip reproduce exactamente esa parte del video original de YouTube. Se descargan automáticamente listos para usar.</p>
         </article>
       </div>
 
@@ -189,7 +201,7 @@
           <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>
           <span>Probar vista previa con video real de ejemplo</span>
         </button>
-        <span class="demo-note">Usa clips de muestra sobre <em>Big Buck Bunny</em> para explorar el reproductor antes de conectar tu API Key.</span>
+        <span class="demo-note">Usa clips de muestra sobre <em>Big Buck Bunny</em> para explorar el reproductor y la descarga de los 10 archivos.</span>
       </div>
     </section>
 
@@ -374,9 +386,16 @@
           <div class="clips-list" id="clips-list" role="list"></div>
 
           <div class="queue-footer">
-            <button type="button" class="btn-secondary full-width" id="btn-batch-script">
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
-              <span>Descargar script para cortar los MP4</span>
+            <div class="dl-progress-box" id="dl-progress-box" hidden>
+              <div class="dl-progress-text mono" id="dl-progress-text">Preparando archivos...</div>
+              <div class="dl-progress-bar"><span id="dl-progress-fill"></span></div>
+            </div>
+            <button type="button" class="btn-primary full-width" id="btn-download-all">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+              <span id="btn-download-all-label">Descargar los 10 archivos</span>
+            </button>
+            <button type="button" class="btn-ghost full-width" id="btn-batch-script">
+              <span>Ver script MP4 / Capítulos / CSV</span>
             </button>
           </div>
         </aside>
