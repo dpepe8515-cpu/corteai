@@ -25,7 +25,10 @@
     videoId: 'aqz-KE-bpKQ',
     videoTitle: 'Big Buck Bunny 60fps 4K (Vista previa de demostración)',
     videoDurationSeconds: 634,
-    summary: 'Ejemplo ilustrativo sobre un video real público de YouTube para probar el reproductor de clips, el recorte fino y la descarga individual en MP4.',
+    summary: 'Ejemplo ilustrativo sobre un video real público de YouTube para probar el reproductor de clips, el recorte fino y las opciones legales de descarga.',
+    licenseType: 'creative_commons',
+    licenseLabel: 'Creative Commons (CC BY 3.0)',
+    licenseNote: 'Big Buck Bunny tiene licencia CC BY 3.0 (© Blender Foundation). Puedes reutilizarlo dando crédito al autor.',
     isDemo: true,
     clips: [
       {
@@ -157,8 +160,12 @@
     hasBackend: false,
     hasServerGeminiKey: false,
     canCutMp4: false,
+    canCutDirectMp4: false,
     embeddable: true,
     sourceType: 'youtube',
+    licenseType: 'unknown',
+    licenseLabel: '',
+    licenseNote: '',
     proxyUrl: null,
     cachedSourceUrl: null,
     cachedSourceBytes: null,
@@ -295,11 +302,13 @@
     singleCmdOutput: $('single-cmd-output'),
     btnCopySingleCmd: $('btn-copy-single-cmd'),
     localMp4Input: $('local-mp4-input'),
+    localCutterAspect: $('local-cutter-aspect'),
     localCutterLabel: $('local-cutter-label'),
     wasmProgressBox: $('wasm-progress-box'),
     wasmProgressText: $('wasm-progress-text'),
     wasmProgressFill: $('wasm-progress-fill'),
-    btnCopyTermux: $('btn-copy-termux'),
+    btnOpenYtRemix: $('btn-open-yt-remix'),
+    btnCopyCredit: $('btn-copy-credit'),
     btnDlSh: $('btn-dl-sh'),
     btnDlBat: $('btn-dl-bat'),
     btnDlChapters: $('btn-dl-chapters'),
@@ -710,11 +719,29 @@ Reglas estrictas:
     throw new Error(`No se pudo analizar el enlace directamente: ${msg}`);
   }
 
+  function updateSourceBadge() {
+    if (!els.sourceBadge) return;
+    els.sourceBadge.classList.remove('cc', 'std');
+    if (isDirectSource() || state.licenseType === 'direct') {
+      els.sourceBadge.textContent = 'MP4 directo · Legal';
+      els.sourceBadge.classList.add('cc');
+    } else if (state.licenseType === 'creative_commons') {
+      els.sourceBadge.textContent = state.licenseLabel || 'Creative Commons (CC BY)';
+      els.sourceBadge.classList.add('cc');
+    } else if (state.licenseType === 'standard') {
+      els.sourceBadge.textContent = 'Licencia estándar YouTube';
+      els.sourceBadge.classList.add('std');
+    } else {
+      els.sourceBadge.textContent = 'Listo para analizar';
+    }
+  }
+
   // Backend capabilities probe (uses Cloud Run backend on GitHub Pages when configured)
   async function loadCapabilities() {
     if (IS_STATIC_HOST && !API_BASE) {
       state.hasBackend = false;
       state.canCutMp4 = false;
+      state.canCutDirectMp4 = false;
       updateKeyIndicator();
       updateMp4StatusBanner();
       return;
@@ -725,27 +752,36 @@ Reglas estrictas:
       const data = await res.json();
       state.hasBackend = true;
       state.hasServerGeminiKey = Boolean(data.hasServerGeminiKey);
-      state.canCutMp4 = Boolean(data.canCutMp4);
+      state.canCutMp4 = false;
+      state.canCutDirectMp4 = Boolean(data.canCutDirectMp4);
     } catch {
       state.hasBackend = false;
       state.canCutMp4 = false;
+      state.canCutDirectMp4 = false;
     }
     updateKeyIndicator();
     updateMp4StatusBanner();
   }
 
   function updateMp4StatusBanner() {
-    if (state.canCutMp4) {
+    if (isDirectSource()) {
       els.mp4StatusBanner.classList.add('ok');
-      els.mp4StatusTitle.textContent = 'Descarga directa de MP4 activa (sin ZIP)';
-      els.mp4StatusDesc.textContent = 'Puedes descargar cada video .mp4 por separado directamente desde la web o bajar los 10 MP4 automáticamente al terminar.';
+      els.mp4StatusTitle.textContent = 'Enlace directo MP4 / Drive · Descarga 1 por 1 activa';
+      els.mp4StatusDesc.textContent = 'Este video se corta directamente en tu navegador (16:9 instantáneo o 9:16 vertical para Shorts), gratis, sin cookies y sin pagar.';
       els.btnDownloadMp4Label.textContent = 'Descargar MP4 real';
-    } else {
-      els.mp4StatusBanner.classList.remove('ok');
-      els.mp4StatusTitle.textContent = 'Descarga de los 10 MP4 reales por separado (sin ZIP)';
-      els.mp4StatusDesc.textContent = 'YouTube bloquea las descargas desde servidores en la nube (verificación anti-bot). Descarga el script directo para tu sistema (.bat en Windows o .sh en Mac/Linux) o abre INICIAR_WINDOWS.bat / INICIAR_MAC_LINUX.sh en tu PC para bajar los 10 MP4 directo desde el navegador.';
-      els.btnDownloadMp4Label.textContent = 'Descargar MP4 real';
+      return;
     }
+    if (state.licenseType === 'creative_commons') {
+      els.mp4StatusBanner.classList.add('ok');
+      els.mp4StatusTitle.textContent = `${state.licenseLabel || 'Creative Commons (CC BY)'} · Reutilizable con crédito`;
+      els.mp4StatusDesc.textContent = state.licenseNote || 'Este video permite reutilización dando crédito al autor. Descarga el archivo original autorizado (o el tuyo desde YouTube Studio) y córtalo aquí en 16:9 o 9:16 gratis.';
+      els.btnDownloadMp4Label.textContent = 'Opciones legales MP4';
+      return;
+    }
+    els.mp4StatusBanner.classList.remove('ok');
+    els.mp4StatusTitle.textContent = 'Manera 100% legal y gratis (sin cookies ni pagos)';
+    els.mp4StatusDesc.textContent = 'YouTube no permite descargas de terceros de sus videos. Si el video es tuyo, bájalo gratis desde YouTube Studio (Contenido → ⋮ → Descargar) y córtalo aquí abajo en 16:9 o 9:16. Si es de otra persona, usa Clip/Remix oficial o el crédito/enlaces.';
+    els.btnDownloadMp4Label.textContent = 'Opciones legales MP4';
   }
 
   // Metadata preview (supports YouTube, Google Drive, and direct MP4 links)
@@ -758,6 +794,9 @@ Reglas estrictas:
       return;
     }
     if (detected.type === 'gdrive' || detected.type === 'direct') {
+      state.licenseType = 'direct';
+      state.licenseLabel = 'Archivo directo / propio';
+      state.licenseNote = 'Asegúrate de tener derechos o permiso para editar y reutilizar este video.';
       els.sourceThumb.hidden = true;
       els.sourceThumb.removeAttribute('src');
       els.sourceId.textContent = detected.type === 'gdrive' ? 'Google Drive (público)' : 'Enlace directo MP4';
@@ -765,18 +804,23 @@ Reglas estrictas:
       els.sourceTitle.textContent = detected.type === 'gdrive'
         ? 'Video de Google Drive listo · bajará los 10 MP4 1 por 1'
         : 'Video MP4 directo listo · bajará los 10 MP4 1 por 1';
+      updateSourceBadge();
       els.sourcePreview.hidden = false;
       return;
     }
 
     const id = detected.id;
     const canonical = `https://www.youtube.com/watch?v=${id}`;
+    state.licenseType = 'unknown';
+    state.licenseLabel = '';
+    state.licenseNote = '';
     els.sourceThumb.hidden = false;
     els.sourceThumb.style.background = '#000';
     els.sourceThumb.src = `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
     els.sourceId.textContent = `ID: ${id}`;
     els.sourceTitle.textContent = 'Obteniendo información del video...';
     els.sourceAuthor.textContent = 'YouTube';
+    updateSourceBadge();
     els.sourcePreview.hidden = false;
 
     clearTimeout(metaDebounce);
@@ -788,9 +832,15 @@ Reglas estrictas:
             const meta = await res.json();
             if (meta.videoId !== extractYouTubeId(els.urlInput.value)) return;
             state.embeddable = meta.embeddable !== false;
+            state.licenseType = meta.licenseType || 'unknown';
+            state.licenseLabel = meta.licenseLabel || '';
+            state.licenseNote = meta.licenseNote || '';
+            state.videoAuthor = meta.author || '';
             els.sourceTitle.textContent = meta.title || 'Video de YouTube listo';
             if (meta.author) els.sourceAuthor.textContent = meta.author;
             if (meta.thumbnailUrl) els.sourceThumb.src = meta.thumbnailUrl;
+            updateSourceBadge();
+            updateMp4StatusBanner();
             return;
           }
         }
@@ -802,7 +852,10 @@ Reglas estrictas:
         const meta = await res.json();
         if (id !== extractYouTubeId(els.urlInput.value)) return;
         els.sourceTitle.textContent = meta.title || 'Video de YouTube listo';
-        if (meta.author_name) els.sourceAuthor.textContent = meta.author_name;
+        if (meta.author_name) {
+          state.videoAuthor = meta.author_name;
+          els.sourceAuthor.textContent = meta.author_name;
+        }
         if (meta.thumbnail_url) els.sourceThumb.src = meta.thumbnail_url;
       } catch {
         els.sourceTitle.textContent = 'Video de YouTube listo';
@@ -1106,9 +1159,12 @@ Reglas estrictas:
     if (isDirectSource()) {
       els.btnOpenYt.href = state.canonicalUrl;
       els.btnOpenYt.textContent = 'Abrir enlace original ↗';
+      if (els.btnOpenYtRemix) els.btnOpenYtRemix.href = state.canonicalUrl;
     } else {
-      els.btnOpenYt.href = `https://youtu.be/${state.videoId}?t=${clip.startSeconds}`;
+      const exactUrl = `https://youtu.be/${state.videoId}?t=${clip.startSeconds}`;
+      els.btnOpenYt.href = exactUrl;
       els.btnOpenYt.textContent = 'Abrir en YouTube ↗';
+      if (els.btnOpenYtRemix) els.btnOpenYtRemix.href = exactUrl;
     }
     updateSingleCommandBox();
   }
@@ -1137,6 +1193,9 @@ Reglas estrictas:
   function loadResultsIntoStudio(data) {
     state.sourceType = data.sourceType || 'youtube';
     state.proxyUrl = data.proxyUrl || null;
+    if (data.licenseType) state.licenseType = data.licenseType;
+    if (data.licenseLabel !== undefined) state.licenseLabel = data.licenseLabel;
+    if (data.licenseNote !== undefined) state.licenseNote = data.licenseNote;
     if (state.cachedSourceUrl !== (data.canonicalUrl || data.videoId)) {
       state.cachedSourceUrl = null;
       state.cachedSourceBytes = null;
@@ -1173,16 +1232,19 @@ Reglas estrictas:
     els.studio.hidden = false;
 
     els.resultModeTag.textContent = state.isDemo
-      ? 'Vista previa de ejemplo'
+      ? 'Vista previa · CC BY 3.0'
       : isDirectSource()
         ? 'MP4 directo · Descarga 1 por 1'
-        : 'Clips reales listos';
+        : state.licenseType === 'creative_commons'
+          ? 'Creative Commons (CC BY)'
+          : 'Clips reales listos';
     els.resultModeTag.classList.toggle('demo', state.isDemo);
     els.resultVideoTitle.textContent = state.videoTitle;
     els.resultVideoSummary.textContent = state.summary;
 
     populateCategoryFilter();
     updateStudioStats();
+    updateSourceBadge();
     renderTimelineMarkers();
     renderClipsList();
     renderInspector();
@@ -1194,25 +1256,32 @@ Reglas estrictas:
     els.studio.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
-  // Real MP4 command builders (yt-dlp + ffmpeg)
+  // Legal FFmpeg-only local command builders (for mi_video.mp4 downloaded legally from YouTube Studio, CC, or Drive)
   function buildClipCommand(clip, aspect = '16:9', shell = 'sh') {
     const start = formatFfmpegTime(clip.startSeconds);
-    const end = formatFfmpegTime(clip.endSeconds);
+    const duration = Math.max(1, Math.round(clip.endSeconds - clip.startSeconds));
     const outName = `${slugify(clip.title)}_${formatTime(clip.startSeconds).replace(/:/g, '-')}_${aspect === '9:16' ? '9x16' : '16x9'}.mp4`;
-    const url = `https://www.youtube.com/watch?v=${state.videoId}`;
+    const inputArg = shell === 'bat' ? '"%INPUT%"' : '"$INPUT"';
+    const fallbackInput = 'mi_video.mp4';
+    const inFile = shell ? inputArg : `"${fallbackInput}"`;
 
     if (aspect === '9:16') {
-      const rawName = `tmp_${slugify(clip.title)}.mp4`;
-      return `yt-dlp -f "bv*[ext=mp4][height<=1080]+ba[ext=m4a]/b[ext=mp4]" --download-sections "*${start}-${end}" --force-keyframes-at-cuts --merge-output-format mp4 -o "${rawName}" "${url}" && ffmpeg -y -i "${rawName}" -vf "crop=ih*9/16:ih:(iw-ih*9/16)/2:0,scale=1080:1920" -c:v libx264 -preset veryfast -crf 22 -c:a aac -movflags +faststart "${outName}" && ${shell === 'bat' ? 'del' : 'rm -f'} "${rawName}"`;
+      return `ffmpeg -y -ss ${start} -i ${inFile} -t ${duration} -vf "crop='min(iw,ih*9/16)':'min(ih,iw*16/9)',scale=1080:1920" -c:v libx264 -preset veryfast -crf 22 -c:a aac -b:a 128k -movflags +faststart "${outName}"`;
     }
-    return `yt-dlp -f "bv*[ext=mp4][height<=1080]+ba[ext=m4a]/b[ext=mp4]" --download-sections "*${start}-${end}" --force-keyframes-at-cuts --merge-output-format mp4 -o "${outName}" "${url}"`;
+    return `ffmpeg -y -ss ${start} -i ${inFile} -t ${duration} -c copy -avoid_negative_ts make_zero -movflags +faststart "${outName}"`;
   }
 
   function updateSingleCommandBox() {
     const clip = getActiveClip();
     if (!clip) return;
     els.cmdClipName.textContent = clip.title;
-    els.singleCmdOutput.textContent = buildClipCommand(clip, els.cmdAspect.value, 'sh');
+    const start = formatFfmpegTime(clip.startSeconds);
+    const duration = Math.max(1, Math.round(clip.endSeconds - clip.startSeconds));
+    const aspect = els.cmdAspect.value;
+    const outName = `${slugify(clip.title)}_${formatTime(clip.startSeconds).replace(/:/g, '-')}_${aspect === '9:16' ? '9x16' : '16x9'}.mp4`;
+    els.singleCmdOutput.textContent = aspect === '9:16'
+      ? `ffmpeg -y -ss ${start} -i "mi_video.mp4" -t ${duration} -vf "crop='min(iw,ih*9/16)':'min(ih,iw*16/9)',scale=1080:1920" -c:v libx264 -preset veryfast -crf 22 -c:a aac -b:a 128k -movflags +faststart "${outName}"`
+      : `ffmpeg -y -ss ${start} -i "mi_video.mp4" -t ${duration} -c copy -avoid_negative_ts make_zero -movflags +faststart "${outName}"`;
   }
 
   function getSelectedClipsForExport() {
@@ -1228,54 +1297,59 @@ Reglas estrictas:
       const lines = [
         '@echo off',
         'chcp 65001 >nul',
-        `echo Cortando ${clips.length} clips reales desde YouTube...`,
+        'set "INPUT=%~1"',
+        'if "%INPUT%"=="" set "INPUT=mi_video.mp4"',
+        'if not exist "%INPUT%" (',
+        '  echo Coloca tu video legal como mi_video.mp4 en esta carpeta o arrastralo sobre este archivo .bat',
+        '  pause',
+        '  exit /b 1',
+        ')',
+        `echo Cortando ${clips.length} Shorts desde "%INPUT%"...`,
         `mkdir "${folder}" 2>nul`,
-        `cd "${folder}"`,
         ''
       ];
       clips.forEach((c, idx) => {
+        const out = `${folder}\\${String(idx + 1).padStart(2, '0')}_${slugify(c.title)}_${aspect === '9:16' ? '9x16' : '16x9'}.mp4`;
+        const start = formatFfmpegTime(c.startSeconds);
+        const dur = Math.max(1, Math.round(c.endSeconds - c.startSeconds));
         lines.push(`echo [${idx + 1}/${clips.length}] ${c.title} (${c.startTime} - ${c.endTime})`);
-        lines.push(buildClipCommand(c, aspect, 'bat'));
+        if (aspect === '9:16') {
+          lines.push(`ffmpeg -y -ss ${start} -i "%INPUT%" -t ${dur} -vf "crop='min(iw,ih*9/16)':'min(ih,iw*16/9)',scale=1080:1920" -c:v libx264 -preset veryfast -crf 22 -c:a aac -b:a 128k -movflags +faststart "${out}"`);
+        } else {
+          lines.push(`ffmpeg -y -ss ${start} -i "%INPUT%" -t ${dur} -c copy -avoid_negative_ts make_zero -movflags +faststart "${out}"`);
+        }
         lines.push('');
       });
-      lines.push('echo Listo! Todos los clips MP4 estan en esta carpeta.');
+      lines.push(`echo Listo! Todos los MP4 estan en la carpeta "${folder}".`);
       lines.push('pause');
       return lines.join('\r\n');
     }
     const lines = [
       '#!/usr/bin/env bash',
       'set -e',
-      `echo "Cortando ${clips.length} clips reales desde YouTube..."`,
+      'INPUT="${1:-mi_video.mp4}"',
+      'if [ ! -f "$INPUT" ]; then',
+      '  echo "Uso: bash cortar_clips.sh ruta/a/tu_video.mp4 (o guarda tu video como mi_video.mp4)"',
+      '  exit 1',
+      'fi',
+      `echo "Cortando ${clips.length} Shorts desde $INPUT..."`,
       `mkdir -p "${folder}"`,
-      `cd "${folder}"`,
       ''
     ];
     clips.forEach((c, idx) => {
+      const out = `${folder}/${String(idx + 1).padStart(2, '0')}_${slugify(c.title)}_${aspect === '9:16' ? '9x16' : '16x9'}.mp4`;
+      const start = formatFfmpegTime(c.startSeconds);
+      const dur = Math.max(1, Math.round(c.endSeconds - c.startSeconds));
       lines.push(`echo "[${idx + 1}/${clips.length}] ${c.title.replace(/"/g, "'")} (${c.startTime} - ${c.endTime})"`);
-      lines.push(buildClipCommand(c, aspect, 'sh'));
+      if (aspect === '9:16') {
+        lines.push(`ffmpeg -y -ss ${start} -i "$INPUT" -t ${dur} -vf "crop='min(iw,ih*9/16)':'min(ih,iw*16/9)',scale=1080:1920" -c:v libx264 -preset veryfast -crf 22 -c:a aac -b:a 128k -movflags +faststart "${out}"`);
+      } else {
+        lines.push(`ffmpeg -y -ss ${start} -i "$INPUT" -t ${dur} -c copy -avoid_negative_ts make_zero -movflags +faststart "${out}"`);
+      }
       lines.push('');
     });
-    lines.push('echo "Listo! Todos los clips MP4 estan en la carpeta: $(pwd)"');
+    lines.push(`echo "Listo! Todos los MP4 estan en: $(pwd)/${folder}"`);
     return lines.join('\n');
-  }
-
-  function buildTermuxCommand() {
-    const clips = getSelectedClipsForExport();
-    const aspect = els.cmdAspect.value;
-    const folder = `~/storage/downloads/clips_${state.videoId}`;
-    const cmds = clips.map((c, idx) => {
-      const prefix = `${String(idx + 1).padStart(2, '0')}_`;
-      const start = formatFfmpegTime(c.startSeconds);
-      const end = formatFfmpegTime(c.endSeconds);
-      const out = `${prefix}${slugify(c.title)}.mp4`;
-      const url = `https://www.youtube.com/watch?v=${state.videoId}`;
-      if (aspect === '9:16') {
-        const tmp = `tmp_${idx + 1}.mp4`;
-        return `yt-dlp -f "bv*[ext=mp4][height<=1080]+ba[ext=m4a]/b[ext=mp4]" --download-sections "*${start}-${end}" --force-keyframes-at-cuts --merge-output-format mp4 -o "${tmp}" "${url}" && ffmpeg -y -i "${tmp}" -vf "crop=ih*9/16:ih:(iw-ih*9/16)/2:0,scale=1080:1920" -c:v libx264 -preset veryfast -crf 22 -c:a aac "${out}" && rm -f "${tmp}"`;
-      }
-      return `yt-dlp -f "bv*[ext=mp4][height<=1080]+ba[ext=m4a]/b[ext=mp4]" --download-sections "*${start}-${end}" --force-keyframes-at-cuts --merge-output-format mp4 -o "${out}" "${url}"`;
-    });
-    return `termux-setup-storage && pkg update -y && pkg install python ffmpeg -y && pip install -U yt-dlp && mkdir -p ${folder} && cd ${folder} && ${cmds.join(' && ')}`;
   }
 
   // Lazy-loaded single-threaded FFmpeg WASM cutter (NO COOP/COEP needed, keeps YouTube iframe working)
@@ -1296,9 +1370,47 @@ Reglas estrictas:
     return ffmpegInstance;
   }
 
+  async function runWasmClipCut(ff, inputName, clip, outName, aspect) {
+    const start = formatFfmpegTime(clip.startSeconds);
+    const duration = String(Math.max(1, Math.round(clip.endSeconds - clip.startSeconds)));
+    if (aspect === '9:16') {
+      try {
+        await ff.exec([
+          '-ss', start,
+          '-i', inputName,
+          '-t', duration,
+          '-vf', "crop='min(iw,ih*9/16)':'min(ih,iw*16/9)',scale=720:1280",
+          '-c:v', 'libx264',
+          '-preset', 'ultrafast',
+          '-crf', '24',
+          '-c:a', 'aac',
+          '-b:a', '128k',
+          '-movflags', '+faststart',
+          '-y',
+          outName
+        ]);
+        return '9:16';
+      } catch {
+        // Fallback to ultra-fast copy if browser/codec cannot re-encode
+      }
+    }
+    await ff.exec([
+      '-ss', start,
+      '-i', inputName,
+      '-t', duration,
+      '-c', 'copy',
+      '-avoid_negative_ts', 'make_zero',
+      '-movflags', '+faststart',
+      '-y',
+      outName
+    ]);
+    return '16:9';
+  }
+
   async function handleLocalMp4Cut(file) {
     const clips = getSelectedClipsForExport();
     if (!file || !clips.length) return;
+    const aspect = els.localCutterAspect ? els.localCutterAspect.value : state.aspect;
     els.wasmProgressBox.hidden = false;
     els.wasmProgressFill.style.width = '5%';
     els.wasmProgressText.textContent = 'Cargando motor de corte MP4 (solo la primera vez)...';
@@ -1313,24 +1425,20 @@ Reglas estrictas:
       await ff.writeFile(inputName, await fetchFile(file));
 
       let done = 0;
+      let usedFallback = false;
       for (let i = 0; i < clips.length; i += 1) {
         const clip = clips[i];
-        const outName = `${String(i + 1).padStart(2, '0')}_${slugify(clip.title)}.mp4`;
+        const tag = aspect === '9:16' ? '9x16' : '16x9';
+        const outName = `${String(i + 1).padStart(2, '0')}_${slugify(clip.title)}_${tag}.mp4`;
         const pct = 20 + Math.round((i / clips.length) * 78);
         els.wasmProgressFill.style.width = `${pct}%`;
-        els.wasmProgressText.textContent = `Cortando short ${i + 1} de ${clips.length}: ${clip.title}`;
+        els.wasmProgressText.textContent = aspect === '9:16'
+          ? `Recortando Short vertical ${i + 1} de ${clips.length}: ${clip.title}`
+          : `Cortando clip ${i + 1} de ${clips.length}: ${clip.title}`;
 
-        const args = [
-          '-ss', formatFfmpegTime(clip.startSeconds),
-          '-to', formatFfmpegTime(clip.endSeconds),
-          '-i', inputName,
-          '-c', 'copy',
-          '-avoid_negative_ts', 'make_zero',
-          '-movflags', '+faststart',
-          '-y',
-          outName
-        ];
-        await ff.exec(args);
+        const actualAspect = await runWasmClipCut(ff, inputName, clip, outName, aspect);
+        if (aspect === '9:16' && actualAspect !== '9:16') usedFallback = true;
+
         const data = await ff.readFile(outName);
         const blob = new Blob([data.buffer], { type: 'video/mp4' });
         const url = URL.createObjectURL(blob);
@@ -1348,7 +1456,9 @@ Reglas estrictas:
       try { await ff.deleteFile(inputName); } catch { /* noop */ }
 
       els.wasmProgressFill.style.width = '100%';
-      els.wasmProgressText.textContent = `¡Listo! Se descargaron ${done} videos MP4 por separado (1 por 1).`;
+      els.wasmProgressText.textContent = usedFallback
+        ? `¡Listo! Se descargaron ${done} videos MP4 (en formato original por límite del navegador).`
+        : `¡Listo! Se descargaron ${done} videos MP4 por separado (1 por 1, 100% gratis).`;
       showToast(`${done} videos MP4 descargados`);
     } catch (err) {
       els.wasmProgressText.textContent = `Error cortando el video: ${err.message || 'formato no compatible'}`;
@@ -1364,7 +1474,7 @@ Reglas estrictas:
       return state.cachedSourceBytes;
     }
     const absProxy = state.proxyUrl.startsWith('http') ? state.proxyUrl : apiUrl(state.proxyUrl);
-    progressTextEl.textContent = 'Descargando video original desde Google Drive...';
+    progressTextEl.textContent = 'Descargando video original desde enlace directo...';
     progressFillEl.style.width = '10%';
     const res = await fetch(absProxy);
     if (!res.ok) {
@@ -1379,6 +1489,7 @@ Reglas estrictas:
   }
 
   async function cutClipsFromProxyUrl(clips, progressBox, progressText, progressFill) {
+    const aspect = state.aspect === '9:16' ? '9:16' : '16:9';
     progressBox.hidden = false;
     progressFill.style.width = '6%';
     const bytes = await ensureProxyVideoBytes(progressText, progressFill);
@@ -1391,22 +1502,15 @@ Reglas estrictas:
     let done = 0;
     for (let i = 0; i < clips.length; i += 1) {
       const clip = clips[i];
-      const outName = `${String(i + 1).padStart(2, '0')}_${slugify(clip.title)}.mp4`;
+      const tag = aspect === '9:16' ? '9x16' : '16x9';
+      const outName = `${String(i + 1).padStart(2, '0')}_${slugify(clip.title)}_${tag}.mp4`;
       progressFill.style.width = `${20 + Math.round((i / clips.length) * 78)}%`;
-      progressText.textContent = `Descargando MP4 ${i + 1} de ${clips.length}: ${clip.title}`;
-      const duration = Math.max(1, Math.round(clip.endSeconds - clip.startSeconds));
-      await ff.exec([
-        '-ss', formatFfmpegTime(clip.startSeconds),
-        '-i', inputName,
-        '-t', String(duration),
-        '-c', 'copy',
-        '-avoid_negative_ts', 'make_zero',
-        '-movflags', '+faststart',
-        '-y',
-        outName
-      ]);
+      progressText.textContent = aspect === '9:16'
+        ? `Recortando Short vertical ${i + 1} de ${clips.length}: ${clip.title}`
+        : `Descargando MP4 ${i + 1} de ${clips.length}: ${clip.title}`;
+      await runWasmClipCut(ff, inputName, clip, outName, aspect);
       const data = await ff.readFile(outName);
-      const blob = new Blob([data], { type: 'video/mp4' });
+      const blob = new Blob([data.buffer], { type: 'video/mp4' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -1431,7 +1535,7 @@ Reglas estrictas:
     const clips = getSelectedClipsForExport();
     if (!clips.length || isBatchDownloading) return;
 
-    // Google Drive / direct MP4 source: automatically cut & download ALL 10 real MP4 files 1-by-1 in browser!
+    // Google Drive / direct MP4 source: automatically cut & download ALL real MP4 files 1-by-1 in browser!
     if (isDirectSource() && state.proxyUrl) {
       isBatchDownloading = true;
       els.btnDownloadAll.disabled = true;
@@ -1440,7 +1544,7 @@ Reglas estrictas:
         await cutClipsFromProxyUrl(clips, els.dlProgressBox, els.dlProgressText, els.dlProgressFill);
       } catch (err) {
         els.dlProgressText.textContent = err.message || 'No se pudo cortar el video.';
-        showAlert(err.message || 'No se pudo cortar el video de Google Drive.');
+        showAlert(err.message || 'No se pudo cortar el video del enlace directo.');
       } finally {
         isBatchDownloading = false;
         els.btnDownloadAll.disabled = false;
@@ -1450,71 +1554,11 @@ Reglas estrictas:
       return;
     }
 
-    // YouTube source on cloud host (YouTube blocks server-side downloads): open MP4 options modal
-    if (!state.canCutMp4) {
-      updateMp4StatusBanner();
-      openModal(els.modalExport);
-      if (autoTriggered) {
-        showToast(`${clips.length} clips listos — elige cómo bajar los MP4 1 por 1`);
-      }
-      return;
-    }
-
-    isBatchDownloading = true;
-    els.btnDownloadAll.disabled = true;
-    els.btnTopDownloadAll.disabled = true;
-    els.dlProgressBox.hidden = false;
-    els.dlProgressFill.style.width = '5%';
-
-    try {
-      let done = 0;
-      for (let i = 0; i < clips.length; i += 1) {
-        const clip = clips[i];
-        els.dlProgressText.textContent = `Descargando MP4 ${i + 1} de ${clips.length}: ${clip.title}`;
-        els.dlProgressFill.style.width = `${Math.round((i / clips.length) * 100)}%`;
-        try {
-          const res = await fetch(apiUrl('/api/cut-clip'), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              url: state.canonicalUrl,
-              startSeconds: clip.startSeconds,
-              endSeconds: clip.endSeconds,
-              title: clip.title,
-              aspect: state.aspect
-            })
-          });
-          if (!res.ok) throw new Error('cut failed');
-          const blob = await res.blob();
-          const dlUrl = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = dlUrl;
-          a.download = `${String(i + 1).padStart(2, '0')}_${slugify(clip.title)}.mp4`;
-          document.body.appendChild(a);
-          a.click();
-          a.remove();
-          setTimeout(() => URL.revokeObjectURL(dlUrl), 3000);
-          done += 1;
-        } catch {
-          // Continue with remaining clips
-        }
-        await new Promise((r) => setTimeout(r, 400));
-      }
-      els.dlProgressFill.style.width = '100%';
-      if (done > 0) {
-        els.dlProgressText.textContent = `¡Listo! Se descargaron ${done} videos MP4 por separado (1 por 1).`;
-        showToast(`${done} videos MP4 descargados`);
-      } else {
-        els.dlProgressText.textContent = 'No se pudo descargar desde YouTube en este equipo. Usa las opciones MP4.';
-        openModal(els.modalExport);
-      }
-    } finally {
-      isBatchDownloading = false;
-      els.btnDownloadAll.disabled = false;
-      els.btnTopDownloadAll.disabled = false;
-      setTimeout(() => {
-        els.dlProgressBox.hidden = true;
-      }, 6500);
+    // YouTube source: always open legal & free export modal (no unauthorized scraping or cookies)
+    updateMp4StatusBanner();
+    openModal(els.modalExport);
+    if (autoTriggered) {
+      showToast(`${clips.length} clips listos — elige tu opción legal y gratis`);
     }
   }
 
@@ -1652,47 +1696,8 @@ Reglas estrictas:
       }
       return;
     }
-    if (!state.canCutMp4) {
-      openModal(els.modalExport);
-      return;
-    }
-    const origText = els.btnDownloadMp4Label.textContent;
-    els.btnDownloadMp4.disabled = true;
-    els.btnDownloadMp4Label.textContent = 'Cortando MP4...';
-    showToast('Descargando segmento real desde YouTube...');
-    try {
-      const res = await fetch(apiUrl('/api/cut-clip'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          url: state.canonicalUrl,
-          startSeconds: clip.startSeconds,
-          endSeconds: clip.endSeconds,
-          title: clip.title,
-          aspect: state.aspect
-        })
-      });
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.error || 'No se pudo cortar el MP4.');
-      }
-      const blob = await res.blob();
-      const dlUrl = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = dlUrl;
-      a.download = `${slugify(clip.title)}_${formatTime(clip.startSeconds).replace(/:/g, '-')}.mp4`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(dlUrl), 1500);
-      showToast('Clip MP4 descargado');
-    } catch (err) {
-      showAlert(err.message);
-      openModal(els.modalExport);
-    } finally {
-      els.btnDownloadMp4.disabled = false;
-      els.btnDownloadMp4Label.textContent = origText;
-    }
+    updateMp4StatusBanner();
+    openModal(els.modalExport);
   }
 
   // Event listeners
@@ -1725,15 +1730,17 @@ Reglas estrictas:
   els.alertClose.addEventListener('click', hideAlert);
 
   els.btnLoadDemo.addEventListener('click', () => {
+    state.videoAuthor = 'Blender Foundation';
     els.urlInput.value = `https://www.youtube.com/watch?v=${DEMO_VIDEO.videoId}`;
     els.btnClearUrl.hidden = false;
+    els.sourceThumb.hidden = false;
     els.sourceThumb.src = `https://i.ytimg.com/vi/${DEMO_VIDEO.videoId}/hqdefault.jpg`;
     els.sourceId.textContent = `ID: ${DEMO_VIDEO.videoId}`;
-    els.sourceAuthor.textContent = 'Blender';
+    els.sourceAuthor.textContent = 'Blender Foundation';
     els.sourceTitle.textContent = DEMO_VIDEO.videoTitle;
     els.sourcePreview.hidden = false;
     loadResultsIntoStudio(DEMO_VIDEO);
-    showToast('Vista previa cargada (video real de YouTube)');
+    showToast('Vista previa cargada (CC BY 3.0)');
   });
 
   // Playback controls
@@ -1778,6 +1785,7 @@ Reglas estrictas:
       state.aspect = btn.dataset.aspect;
       els.playerShell.dataset.aspect = state.aspect;
       els.cmdAspect.value = state.aspect;
+      if (els.localCutterAspect) els.localCutterAspect.value = state.aspect;
       document.querySelectorAll('.aspect-btn').forEach((b) => b.classList.toggle('active', b === btn));
       updateSingleCommandBox();
     });
@@ -1912,9 +1920,18 @@ Reglas estrictas:
   });
 
   // Export modal actions
-  els.cmdAspect.addEventListener('change', updateSingleCommandBox);
+  els.cmdAspect.addEventListener('change', () => {
+    if (els.localCutterAspect) els.localCutterAspect.value = els.cmdAspect.value;
+    updateSingleCommandBox();
+  });
+  if (els.localCutterAspect) {
+    els.localCutterAspect.addEventListener('change', () => {
+      els.cmdAspect.value = els.localCutterAspect.value;
+      updateSingleCommandBox();
+    });
+  }
   els.btnCopySingleCmd.addEventListener('click', () => {
-    copyText(els.singleCmdOutput.textContent, 'Comando copiado');
+    copyText(els.singleCmdOutput.textContent, 'Comando FFmpeg copiado');
   });
 
   els.localMp4Input.addEventListener('change', (e) => {
@@ -1922,13 +1939,25 @@ Reglas estrictas:
     if (file) handleLocalMp4Cut(file);
   });
 
-  els.btnCopyTermux.addEventListener('click', () => {
-    copyText(buildTermuxCommand(), 'Comando para Android (Termux) copiado');
-  });
+  if (els.btnCopyCredit) {
+    els.btnCopyCredit.addEventListener('click', () => {
+      const clip = getActiveClip();
+      const author = state.videoAuthor || els.sourceAuthor.textContent || 'Autor original';
+      const title = state.videoTitle || 'Video';
+      const sourceUrl = isDirectSource()
+        ? state.canonicalUrl
+        : `https://youtu.be/${state.videoId}${clip ? `?t=${clip.startSeconds}` : ''}`;
+      const licenseText = state.licenseType === 'creative_commons'
+        ? `Licencia: ${state.licenseLabel || 'Creative Commons (CC BY)'}`
+        : 'Fuente original (verifica permiso antes de resubir)';
+      const credit = `Créditos: "${title}" por ${author}\nEnlace original: ${sourceUrl}\n${licenseText}`;
+      copyText(credit, 'Texto de crédito / atribución copiado');
+    });
+  }
 
   els.btnDlSh.addEventListener('click', () => {
     downloadFile(`cortar_clips_${state.videoId}.sh`, generateBatchScript('sh'), 'text/x-shellscript');
-    showToast('Script .sh descargado (ejecuta: bash archivo.sh)');
+    showToast('Script FFmpeg .sh descargado (ejecuta: bash archivo.sh mi_video.mp4)');
   });
 
   els.btnDlBat.addEventListener('click', () => {

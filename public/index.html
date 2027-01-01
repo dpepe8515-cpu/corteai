@@ -48,7 +48,7 @@
     <section class="composer" aria-label="Analizar video de YouTube">
       <div class="composer-copy" id="hero-copy">
         <h1>Convierte un enlace de video en <span class="accent-underline">10 clips reales</span></h1>
-        <p class="subtitle">Pega un enlace público de <strong>Google Drive</strong> (baja los 10 MP4 directo 1 por 1 en celular o PC, sin comandos), un enlace directo <code>.mp4</code> o un video de YouTube.</p>
+        <p class="subtitle">Pega un enlace público de <strong>Google Drive</strong>, un <code>.mp4</code> directo (propio o libre de derechos) o un video de YouTube. Descarga tus Shorts <strong>100% gratis, legal y sin cookies ni pagos</strong>.</p>
       </div>
 
       <form class="url-bar" id="analyze-form" novalidate>
@@ -115,7 +115,7 @@
       <div class="auto-dl-row">
         <label class="auto-dl-toggle">
           <input type="checkbox" id="opt-auto-download" checked />
-          <span>Abrir descarga MP4 (1 por 1) al terminar de analizar</span>
+          <span>Cortar MP4 automáticamente (enlaces directos / Drive) o abrir opciones legales al terminar</span>
         </label>
       </div>
 
@@ -169,7 +169,7 @@
       <div class="scanner-bar" aria-hidden="true"><span></span></div>
       <div class="analyzing-content">
         <div class="analyzing-text">
-          <h2 id="analyzing-title">Analizando el video real en YouTube...</h2>
+          <h2 id="analyzing-title">Analizando el video real...</h2>
           <p id="analyzing-sub">Gemini está escuchando el audio y revisando las escenas para encontrar los momentos con mayor retención. Esto puede tardar entre 15 y 60 segundos según la duración del video.</p>
         </div>
         <span class="mono elapsed-timer" id="elapsed-timer">00:00</span>
@@ -181,27 +181,27 @@
       <div class="steps-grid">
         <article class="step-item">
           <span class="step-num mono">01</span>
-          <h3>Pega solo el link</h3>
-          <p>Soporta videos públicos de YouTube, Shorts convertidos o enlaces <code>youtu.be</code>. No hace falta descargar ni subir el archivo MP4.</p>
+          <h3>Pega tu enlace legal</h3>
+          <p>Acepta videos públicos de <strong>Google Drive</strong>, enlaces <code>.mp4</code> directos o YouTube. Detecta automáticamente si un video tiene licencia <strong>Creative Commons</strong>.</p>
         </article>
         <article class="step-item">
           <span class="step-num mono">02</span>
           <h3>La IA elige 10 momentos</h3>
-          <p>La inteligencia artificial analiza el video real completo, ubica inicio y fin exactos, gancho inicial, puntaje viral y caption listo.</p>
+          <p>Gemini analiza el video real completo, ubica inicio y fin exactos, gancho inicial, puntaje viral, cita y caption listo.</p>
         </article>
         <article class="step-item">
           <span class="step-num mono">03</span>
-          <h3>Clips del video real</h3>
-          <p>Cada clip reproduce exactamente esa parte del video original de YouTube. Se descargan automáticamente listos para usar.</p>
+          <h3>Shorts gratis y sin cookies</h3>
+          <p>Corta tus propios videos (bajados gratis desde <strong>YouTube Studio</strong>) o archivos CC/Drive en <strong>16:9 o 9:16</strong> directo en tu navegador, sin pagar ni subir nada.</p>
         </article>
       </div>
 
       <div class="demo-row">
         <button type="button" class="btn-secondary" id="btn-load-demo">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>
-          <span>Probar vista previa con video real de ejemplo</span>
+          <span>Probar vista previa con video real libre (CC BY)</span>
         </button>
-        <span class="demo-note">Usa clips de muestra sobre <em>Big Buck Bunny</em> para explorar el reproductor y la descarga de los 10 archivos.</span>
+        <span class="demo-note">Usa clips de muestra sobre <em>Big Buck Bunny</em> (Creative Commons CC BY 3.0) para probar el reproductor y el flujo legal de descarga.</span>
       </div>
     </section>
 
@@ -396,7 +396,7 @@
               <span id="btn-download-all-label">Descargar los 10 archivos</span>
             </button>
             <button type="button" class="btn-ghost full-width" id="btn-batch-script">
-              <span>Ver script MP4 / Capítulos / CSV</span>
+              <span>Opciones legales MP4 / Capítulos / CSV</span>
             </button>
           </div>
         </aside>
@@ -448,27 +448,33 @@
     </div>
   </div>
 
-  <!-- Export & MP4 Modal -->
+  <!-- Legal Export & MP4 Modal -->
   <div class="modal-backdrop" id="modal-export" hidden>
     <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="modal-export-title">
       <div class="modal-head">
-        <h2 id="modal-export-title">Exportar y cortar clips reales (.mp4)</h2>
+        <h2 id="modal-export-title">Descargar Shorts gratis y de forma legal</h2>
         <button type="button" class="btn-icon-close" data-close-modal="modal-export" aria-label="Cerrar">×</button>
       </div>
       <div class="modal-body">
         <div class="mp4-status-banner" id="mp4-status-banner">
-          <strong id="mp4-status-title">Cómo bajar los 10 MP4 reales (1 por 1, sin ZIP)</strong>
+          <strong id="mp4-status-title">Opciones 100% legales, gratis y sin cookies</strong>
           <p id="mp4-status-desc"></p>
         </div>
 
         <div class="local-cutter-card">
           <div>
-            <strong>¿Ya tienes el MP4 en tu celular o PC?</strong>
-            <span>Selecciónalo y corto los 10 clips reales en <code>.mp4</code> aquí mismo (1 por 1, sin subirlo ni ZIP).</span>
+            <strong>1. Cortar mi archivo MP4 aquí mismo (gratis, 1 por 1, sin subirlo)</strong>
+            <span>Usa un video tuyo (ej. bajado gratis desde <strong>YouTube Studio → Contenido → Descargar</strong>), un enlace propio o un video <strong>Creative Commons</strong>. El archivo no sale de tu dispositivo.</span>
           </div>
-          <label class="btn-primary btn-sm local-cutter-btn" for="local-mp4-input">
-            <span id="local-cutter-label">Elegir MP4 y cortar</span>
-          </label>
+          <div class="cutter-controls">
+            <select id="local-cutter-aspect" aria-label="Formato de corte MP4">
+              <option value="16:9">Original 16:9 (instantáneo)</option>
+              <option value="9:16">Vertical 9:16 Shorts (recorte)</option>
+            </select>
+            <label class="btn-primary btn-sm local-cutter-btn" for="local-mp4-input">
+              <span id="local-cutter-label">Elegir MP4 y cortar</span>
+            </label>
+          </div>
           <input type="file" id="local-mp4-input" accept="video/mp4,video/webm,video/quicktime" hidden />
           <div class="dl-progress-box full-span" id="wasm-progress-box" hidden>
             <div class="dl-progress-text mono" id="wasm-progress-text">Preparando cortador MP4...</div>
@@ -478,7 +484,7 @@
 
         <div class="field">
           <div class="detail-label-row">
-            <label for="single-cmd-output">Comando para bajar el clip actual en MP4 (<span id="cmd-clip-name">Clip</span>)</label>
+            <label for="single-cmd-output">2. Comando FFmpeg local para tu propio archivo (<span id="cmd-clip-name">Clip</span>)</label>
             <div class="inline-actions">
               <select id="cmd-aspect" aria-label="Formato del MP4">
                 <option value="16:9">Original 16:9</option>
@@ -488,20 +494,29 @@
             </div>
           </div>
           <pre class="code-box mono" id="single-cmd-output"></pre>
+          <small class="field-hint">Solo usa <code>ffmpeg</code> sobre un archivo local que ya posees (<code>mi_video.mp4</code>). Sin <code>yt-dlp</code>, sin cookies y sin saltarse los términos de YouTube.</small>
         </div>
 
         <div class="export-grid">
-          <button type="button" class="export-card" id="btn-copy-termux">
-            <strong>Android (Termux · 1 comando)</strong>
-            <span>Copia el comando que baja los 10 MP4 reales directo a tu carpeta Descargas.</span>
+          <a class="export-card" href="https://studio.youtube.com" target="_blank" rel="noopener noreferrer" id="btn-open-yt-studio">
+            <strong>Tus videos · YouTube Studio ↗</strong>
+            <span>Descarga gratis el MP4 original de tus propios videos (Contenido → ⋮ → Descargar) y córtalo arriba.</span>
+          </a>
+          <a class="export-card" href="https://www.youtube.com" target="_blank" rel="noopener noreferrer" id="btn-open-yt-remix">
+            <strong>Clip / Remix oficial en YouTube ↗</strong>
+            <span>Abre este video en el segundo exacto para usar el botón oficial Clip o Remix en Shorts.</span>
+          </a>
+          <button type="button" class="export-card" id="btn-copy-credit">
+            <strong>Copiar crédito / atribución</strong>
+            <span>Genera el texto de crédito al autor listo para pegar en la descripción si tienes permiso o es CC BY.</span>
           </button>
           <button type="button" class="export-card" id="btn-dl-bat">
-            <strong>PC Windows (.bat)</strong>
-            <span>Descarga el script para cortar los 10 MP4 reales en Windows.</span>
+            <strong>Script local Windows (.bat)</strong>
+            <span>Corta tu archivo local <code>mi_video.mp4</code> en los 10 Shorts con FFmpeg.</span>
           </button>
           <button type="button" class="export-card" id="btn-dl-sh">
-            <strong>PC Mac / Linux (.sh)</strong>
-            <span>Descarga el script para cortar los 10 MP4 reales en Mac o Linux.</span>
+            <strong>Script local Mac / Linux (.sh)</strong>
+            <span>Corta tu archivo local <code>mi_video.mp4</code> en los 10 Shorts con FFmpeg.</span>
           </button>
           <button type="button" class="export-card" id="btn-dl-chapters">
             <strong>Capítulos YouTube (.txt)</strong>
@@ -519,6 +534,17 @@
             <strong>Copiar todos los links</strong>
             <span>Cada enlace abre el video exactamente en el segundo inicial del clip.</span>
           </button>
+        </div>
+
+        <div class="legal-sources-box">
+          <strong>3. ¿Buscas videos MP4 gratis y legales para crear Shorts?</strong>
+          <p>Estos sitios permiten descargar archivos <code>.mp4</code> directos sin pagar y sin cookies. Luego pega el enlace o sube el archivo arriba.</p>
+          <div class="legal-links-row">
+            <a class="legal-chip" href="https://archive.org/details/movies" target="_blank" rel="noopener noreferrer">Internet Archive ↗</a>
+            <a class="legal-chip" href="https://commons.wikimedia.org/wiki/Category:Videos" target="_blank" rel="noopener noreferrer">Wikimedia Commons ↗</a>
+            <a class="legal-chip" href="https://www.pexels.com/videos/" target="_blank" rel="noopener noreferrer">Pexels Video ↗</a>
+            <a class="legal-chip" href="https://pixabay.com/videos/" target="_blank" rel="noopener noreferrer">Pixabay Video ↗</a>
+          </div>
         </div>
       </div>
     </div>

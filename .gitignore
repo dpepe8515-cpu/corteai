@@ -6,3 +6,5 @@ tmp_clips/
 *.log
 .DS_Store
 .firebaserc
+cookies*.txt
+*.cookies

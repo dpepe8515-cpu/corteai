@@ -79,12 +79,10 @@ const NO_MINIMAL_THINKING = new Set(['gemini-4-hydrogen', 'gemini-3.8-flash']);
 // Models that support explicit thinkingLevel vs legacy config
 const GEMINI_4_FAMILY = new Set(['gemini-helium', 'gemini-4-hydrogen']);
 
-// Cache local tool detection
+// Cache local tool detection (ffmpeg only — no unauthorized YouTube scraping)
 let toolCaps = {
-  ytdlp: false,
   ffmpeg: false,
   checkedAt: 0,
-  ytdlpVersion: null,
   ffmpegVersion: null
 };
 
@@ -102,14 +100,9 @@ async function detectCapabilities(force = false) {
   if (!force && toolCaps.checkedAt && now - toolCaps.checkedAt < 60_000) {
     return toolCaps;
   }
-  const [ytdlp, ffmpeg] = await Promise.all([
-    checkBinary('yt-dlp', ['--version']),
-    checkBinary('ffmpeg', ['-version'])
-  ]);
+  const ffmpeg = await checkBinary('ffmpeg', ['-version']);
   toolCaps = {
-    ytdlp: ytdlp.available,
     ffmpeg: ffmpeg.available,
-    ytdlpVersion: ytdlp.version,
     ffmpegVersion: ffmpeg.version,
     checkedAt: now
   };
@@ -549,17 +542,58 @@ function normalizeClipsResult(parsed, videoId, source = null) {
   };
 }
 
+// Read-only public license detection (NO cookies, NO auth bypass)
+async function fetchYouTubeLicense(videoId) {
+  const unknown = {
+    licenseType: 'unknown',
+    licenseLabel: 'Licencia no verificada',
+    licenseNote: 'Si el video es tuyo, descárgalo gratis desde YouTube Studio y córtalo aquí en tu navegador.'
+  };
+  try {
+    const watchRes = await fetch(`https://www.youtube.com/watch?v=${videoId}`, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+        'Accept-Language': 'es-ES,es;q=0.9,en;q=0.8'
+      },
+      signal: AbortSignal.timeout(8000)
+    });
+    if (!watchRes.ok) return unknown;
+    const html = await watchRes.text();
+    const isCC = /"simpleText":\s*"(?:Creative Commons Attribution license|Licencia de atribuci[oó]n de Creative Commons)/i.test(html)
+      || /creativecommons\.org\/licenses\/by/i.test(html)
+      || /"license":\s*"Creative Commons/i.test(html);
+    if (isCC) {
+      return {
+        licenseType: 'creative_commons',
+        licenseLabel: 'Creative Commons (CC BY)',
+        licenseNote: 'Reutilizable con crédito al autor. Para obtener el archivo MP4 sin infringir los términos de YouTube, pide el original al creador o usa un enlace directo / tu archivo local.'
+      };
+    }
+    if (/"playabilityStatus"/i.test(html)) {
+      return {
+        licenseType: 'standard',
+        licenseLabel: 'Licencia estándar de YouTube',
+        licenseNote: 'Descarga permitida solo si es tu propio video (YouTube Studio), si tienes permiso del creador o usando Clips / Remix oficiales de YouTube.'
+      };
+    }
+    return unknown;
+  } catch {
+    return unknown;
+  }
+}
+
 // Routes
 app.get('/api/capabilities', async (_req, res) => {
   const caps = await detectCapabilities(false);
   res.json({
     ok: true,
     hasServerGeminiKey: Boolean(process.env.GEMINI_API_KEY),
-    canCutMp4: caps.ytdlp && caps.ffmpeg,
-    ytdlp: caps.ytdlp,
+    canCutMp4: false,
+    canCutDirectMp4: caps.ffmpeg,
+    ytdlp: false,
     ffmpeg: caps.ffmpeg,
-    ytdlpVersion: caps.ytdlpVersion,
     ffmpegVersion: caps.ffmpegVersion,
+    legalOnly: true,
     models: FREE_MODELS
   });
 });
@@ -579,6 +613,9 @@ app.get('/api/metadata', async (req, res) => {
       title: 'Video de Google Drive listo',
       author: 'Google Drive',
       embeddable: true,
+      licenseType: 'direct',
+      licenseLabel: 'Archivo directo / propio',
+      licenseNote: 'Asegúrate de tener derechos o permiso para editar y reutilizar este video.',
       proxyUrl: `/api/video-proxy?url=${encodeURIComponent(source.canonicalUrl)}`,
       thumbnailUrl: null
     });
@@ -597,6 +634,9 @@ app.get('/api/metadata', async (req, res) => {
       title: label,
       author: 'Enlace directo MP4',
       embeddable: true,
+      licenseType: 'direct',
+      licenseLabel: 'Enlace MP4 directo',
+      licenseNote: 'Verifica que el enlace sea público, propio o libre de derechos (CC / dominio público).',
       proxyUrl: `/api/video-proxy?url=${encodeURIComponent(source.canonicalUrl)}`,
       thumbnailUrl: null
     });
@@ -604,23 +644,28 @@ app.get('/api/metadata', async (req, res) => {
 
   const videoId = source.id;
   const canonicalUrl = source.canonicalUrl;
-  try {
-    const oembedRes = await fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`, {
+  const [oembedResult, license] = await Promise.all([
+    fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`, {
       signal: AbortSignal.timeout(7000)
-    });
-    if (!oembedRes.ok) {
+    }).catch(() => null),
+    fetchYouTubeLicense(videoId)
+  ]);
+
+  try {
+    if (!oembedResult || !oembedResult.ok) {
       return res.json({
         videoId,
         sourceType: 'youtube',
         canonicalUrl,
         title: null,
         author: null,
-        embeddable: oembedRes.status !== 401 && oembedRes.status !== 403,
+        embeddable: oembedResult ? (oembedResult.status !== 401 && oembedResult.status !== 403) : true,
+        ...license,
         thumbnailUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
         thumbnailMaxUrl: `https://i.ytimg.com/vi/${videoId}/maxresdefault.jpg`
       });
     }
-    const data = await oembedRes.json();
+    const data = await oembedResult.json();
     res.json({
       videoId,
       sourceType: 'youtube',
@@ -629,6 +674,7 @@ app.get('/api/metadata', async (req, res) => {
       author: data.author_name || null,
       authorUrl: data.author_url || null,
       embeddable: true,
+      ...license,
       thumbnailUrl: data.thumbnail_url || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
       thumbnailMaxUrl: `https://i.ytimg.com/vi/${videoId}/maxresdefault.jpg`
     });
@@ -640,6 +686,7 @@ app.get('/api/metadata', async (req, res) => {
       title: null,
       author: null,
       embeddable: true,
+      ...license,
       thumbnailUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
       thumbnailMaxUrl: `https://i.ytimg.com/vi/${videoId}/maxresdefault.jpg`
     });
@@ -975,21 +1022,27 @@ app.post('/api/analyze', checkRateLimit, async (req, res) => {
   }
 });
 
-// Real MP4 cutting endpoint (requires yt-dlp + ffmpeg installed on the server/PC)
+// Legal MP4 cutting endpoint (only for authorized direct MP4 / Google Drive links — no YouTube scraping or cookies)
 app.post('/api/cut-clip', async (req, res) => {
-  const caps = await detectCapabilities(false);
-  if (!caps.ytdlp || !caps.ffmpeg) {
-    return res.status(501).json({
-      error: 'Este servidor no tiene yt-dlp y ffmpeg instalados para descargar el MP4 directamente.',
-      missing: { ytdlp: !caps.ytdlp, ffmpeg: !caps.ffmpeg },
-      canCutMp4: false
+  const { url, startSeconds, endSeconds, title = 'clip', aspect = '16:9' } = req.body || {};
+  const source = await resolveVideoSource(url);
+  if (!source) {
+    return res.status(400).json({ error: 'Enlace de video no válido.' });
+  }
+  if (source.type === 'youtube') {
+    return res.status(403).json({
+      error: 'CorteAI no descarga videos directamente desde YouTube para respetar sus Términos de Servicio y no requerir cookies ni pagos. Si el video es tuyo, descárgalo gratis desde YouTube Studio y córtalo aquí en el navegador; o usa un enlace directo MP4 / Google Drive / fuente Creative Commons.',
+      legalOnly: true
     });
   }
 
-  const { url, startSeconds, endSeconds, title = 'clip', aspect = '16:9' } = req.body || {};
-  const videoId = extractYouTubeId(url);
-  if (!videoId) {
-    return res.status(400).json({ error: 'Enlace de YouTube no válido.' });
+  const caps = await detectCapabilities(false);
+  if (!caps.ffmpeg) {
+    return res.status(501).json({
+      error: 'Este servidor no tiene ffmpeg instalado; usa el cortador MP4 integrado en el navegador (gratis y sin subir nada).',
+      missing: { ffmpeg: true },
+      canCutDirectMp4: false
+    });
   }
 
   const start = Math.max(0, Math.round(Number(startSeconds) || 0));
@@ -997,60 +1050,81 @@ app.post('/api/cut-clip', async (req, res) => {
   if (end - start > 300) {
     return res.status(400).json({ error: 'El clip no puede superar los 5 minutos (300 segundos).' });
   }
+  const duration = Math.max(1, end - start);
 
   const jobId = crypto.randomBytes(6).toString('hex');
   const tmpDir = path.join(os.tmpdir(), 'corteai-clips');
   fs.mkdirSync(tmpDir, { recursive: true });
-  const rawFile = path.join(tmpDir, `${jobId}-raw.mp4`);
+  const srcFile = path.join(tmpDir, `${jobId}-src.mp4`);
   const finalFile = path.join(tmpDir, `${jobId}-final.mp4`);
   const slug = sanitizeFileSlug(title);
   const downloadName = `${slug}_${formatTime(start).replace(/:/g, '-')}_${aspect === '9:16' ? 'vertical' : '16x9'}.mp4`;
-  const canonicalUrl = `https://www.youtube.com/watch?v=${videoId}`;
-  const section = `*${formatFfmpegTime(start)}-${formatFfmpegTime(end)}`;
 
   const cleanup = () => {
-    for (const f of [rawFile, finalFile]) {
+    for (const f of [srcFile, finalFile]) {
       fs.unlink(f, () => {});
     }
   };
 
   try {
-    // Download only the requested section with yt-dlp (fast & real source footage)
-    await execFileAsync('yt-dlp', [
-      '-f', 'bv*[ext=mp4][height<=1080]+ba[ext=m4a]/b[ext=mp4][height<=1080]/b',
-      '--download-sections', section,
-      '--force-keyframes-at-cuts',
-      '--merge-output-format', 'mp4',
-      '--no-playlist',
-      '-o', rawFile,
-      canonicalUrl
-    ], { timeout: 180_000 });
-
-    let outputFile = rawFile;
-    if (aspect === '9:16') {
-      await execFileAsync('ffmpeg', [
-        '-y',
-        '-i', rawFile,
-        '-vf', 'crop=ih*9/16:ih:(iw-ih*9/16)/2:0,scale=1080:1920',
-        '-c:v', 'libx264',
-        '-preset', 'veryfast',
-        '-crf', '22',
-        '-c:a', 'aac',
-        '-b:a', '128k',
-        '-movflags', '+faststart',
-        finalFile
-      ], { timeout: 120_000 });
-      outputFile = finalFile;
+    const videoRes = await fetchExternalVideoResponse(source);
+    const contentLength = Number(videoRes.headers.get('content-length') || 0);
+    if (contentLength && contentLength > MAX_DIRECT_VIDEO_BYTES) {
+      cleanup();
+      return res.status(413).json({ error: 'El video supera el límite de 260 MB en el servidor. Usa el cortador local del navegador.' });
     }
+    const writer = fs.createWriteStream(srcFile);
+    let written = 0;
+    const bodyStream = Readable.fromWeb(videoRes.body);
+    await new Promise((resolve, reject) => {
+      bodyStream.on('data', (chunk) => {
+        written += chunk.length;
+        if (written > MAX_DIRECT_VIDEO_BYTES) {
+          bodyStream.destroy(new Error('El video supera el límite de 260 MB en el servidor.'));
+        }
+      });
+      bodyStream.on('error', reject);
+      writer.on('error', reject);
+      writer.on('finish', resolve);
+      bodyStream.pipe(writer);
+    });
 
-    if (!fs.existsSync(outputFile)) {
+    const args = aspect === '9:16'
+      ? [
+          '-y',
+          '-ss', formatFfmpegTime(start),
+          '-i', srcFile,
+          '-t', String(duration),
+          '-vf', "crop='min(iw,ih*9/16)':'min(ih,iw*16/9)',scale=1080:1920",
+          '-c:v', 'libx264',
+          '-preset', 'veryfast',
+          '-crf', '22',
+          '-c:a', 'aac',
+          '-b:a', '128k',
+          '-movflags', '+faststart',
+          finalFile
+        ]
+      : [
+          '-y',
+          '-ss', formatFfmpegTime(start),
+          '-i', srcFile,
+          '-t', String(duration),
+          '-c', 'copy',
+          '-avoid_negative_ts', 'make_zero',
+          '-movflags', '+faststart',
+          finalFile
+        ];
+
+    await execFileAsync('ffmpeg', args, { timeout: 120_000 });
+
+    if (!fs.existsSync(finalFile)) {
       cleanup();
       return res.status(500).json({ error: 'No se pudo generar el archivo MP4.' });
     }
 
     res.setHeader('Content-Type', 'video/mp4');
     res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);
-    const stream = fs.createReadStream(outputFile);
+    const stream = fs.createReadStream(finalFile);
     stream.on('close', cleanup);
     stream.on('error', () => {
       cleanup();
@@ -1060,7 +1134,7 @@ app.post('/api/cut-clip', async (req, res) => {
   } catch (err) {
     cleanup();
     res.status(500).json({
-      error: 'No se pudo extraer este clip desde YouTube (YouTube puede bloquear la descarga en servidores en la nube). Usa el script local con yt-dlp o reproduce el segmento directamente.',
+      error: 'No se pudo cortar este enlace MP4 en el servidor. Prueba usando el cortador integrado en tu navegador.',
       details: String(err.stderr || err.message || '').slice(0, 300)
     });
   }
