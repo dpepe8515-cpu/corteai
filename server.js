@@ -38,7 +38,7 @@ app.use((req, res, next) => {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Gemini-Key');
   }
   if (req.method === 'OPTIONS') return res.sendStatus(204);
   next();
@@ -245,12 +245,19 @@ async function fetchExternalVideoResponse(source, rangeHeader = null) {
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
   };
   if (rangeHeader) headers.Range = rangeHeader;
+  if (source.accessToken) headers.Authorization = `Bearer ${source.accessToken}`;
 
   let res = await fetch(source.downloadUrl, {
     headers,
     redirect: 'follow',
     signal: AbortSignal.timeout(45_000)
   });
+
+  if (source.accessToken && res.status === 401) {
+    const err = new Error('Tu sesión de Google Drive expiró. Vuelve a pulsar "Conectar Google Drive".');
+    err.status = 401;
+    throw err;
+  }
 
   // Handle Google Drive large-file confirmation HTML form automatically
   if (source.type === 'gdrive' && (res.headers.get('content-type') || '').includes('text/html')) {
@@ -583,11 +590,16 @@ async function fetchYouTubeLicense(videoId) {
 }
 
 // Routes
+const DEFAULT_GOOGLE_CLIENT_ID = '350488177332-aqmn19o83uh6clo3siefi68fra7911lg.apps.googleusercontent.com';
+
 app.get('/api/capabilities', async (_req, res) => {
   const caps = await detectCapabilities(false);
+  const googleClientId = String(process.env.GOOGLE_CLIENT_ID || DEFAULT_GOOGLE_CLIENT_ID).trim();
   res.json({
     ok: true,
     hasServerGeminiKey: Boolean(process.env.GEMINI_API_KEY),
+    googleClientId,
+    driveEnabled: Boolean(googleClientId),
     canCutMp4: false,
     canCutDirectMp4: caps.ffmpeg,
     ytdlp: false,
@@ -842,6 +854,9 @@ async function discoverAvailableModels(apiKey) {
 app.post('/api/analyze', checkRateLimit, async (req, res) => {
   const {
     url,
+    driveFileId,
+    driveName,
+    driveMimeType,
     apiKey: clientApiKey,
     model: requestedModel = 'gemini-3.5-flash-lite',
     clipCount = 10,
@@ -852,9 +867,26 @@ app.post('/api/analyze', checkRateLimit, async (req, res) => {
     transcript = ''
   } = req.body || {};
 
-  const source = await resolveVideoSource(url);
+  // Private Google Drive file chosen via official Google Picker (token forwarded in Authorization header, never stored)
+  const authHeader = String(req.headers.authorization || '');
+  const driveAccessToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const hasDriveOAuth = Boolean(driveFileId && /^[a-zA-Z0-9_-]{10,}$/.test(String(driveFileId)) && driveAccessToken);
+
+  const source = hasDriveOAuth
+    ? {
+        type: 'gdrive',
+        id: `gdrive_${String(driveFileId).slice(0, 12)}`,
+        fileId: String(driveFileId),
+        canonicalUrl: `https://drive.google.com/file/d/${encodeURIComponent(String(driveFileId))}/view`,
+        downloadUrl: `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(String(driveFileId))}?alt=media`,
+        displayName: String(driveName || 'video-drive.mp4').slice(0, 120),
+        mimeType: String(driveMimeType || 'video/mp4').split(';')[0].trim().toLowerCase(),
+        accessToken: driveAccessToken
+      }
+    : await resolveVideoSource(url);
+
   if (!source) {
-    return res.status(400).json({ error: 'Pega un enlace válido y público de Google Drive, un archivo .mp4 directo o YouTube.' });
+    return res.status(400).json({ error: 'Pega un enlace válido de Google Drive, un archivo .mp4 directo, YouTube, o conecta tu Google Drive.' });
   }
 
   const apiKey = (clientApiKey && String(clientApiKey).trim()) || process.env.GEMINI_API_KEY;
@@ -992,9 +1024,10 @@ app.post('/api/analyze', checkRateLimit, async (req, res) => {
     const normalized = normalizeClipsResult(outcome.parsed, videoId, source);
     res.json({
       ok: true,
-      sourceType: source.type,
+      sourceType: hasDriveOAuth ? 'gdrive-oauth' : source.type,
+      driveFileId: hasDriveOAuth ? source.fileId : null,
       canonicalUrl,
-      proxyUrl: source.type === 'youtube' ? null : `/api/video-proxy?url=${encodeURIComponent(canonicalUrl)}`,
+      proxyUrl: (source.type === 'youtube' || hasDriveOAuth) ? null : `/api/video-proxy?url=${encodeURIComponent(canonicalUrl)}`,
       model: outcome.model,
       analysisMode: outcome.analysisMode,
       usage: outcome.usage,
@@ -1019,6 +1052,248 @@ app.post('/api/analyze', checkRateLimit, async (req, res) => {
   } finally {
     if (tempFilePath) fs.unlink(tempFilePath, () => {});
     if (geminiFileName) deleteGeminiFile(apiKey, geminiFileName);
+  }
+});
+
+// Shared helper to run Gemini model fallback queue
+async function analyzeGeminiPartsWithQueue({ apiKey, preferredModel, parts, modeLabel }) {
+  const modelQueue = [
+    'gemini-3.5-flash-lite',
+    preferredModel,
+    ...FREE_MODELS.map((m) => m.id)
+  ].filter((id, idx, arr) => id && arr.indexOf(id) === idx);
+  const deadlineAt = Date.now() + 180_000;
+  let lastError = null;
+  const tried = new Set();
+  const queue = [...modelQueue];
+
+  for (let i = 0; i < queue.length; i += 1) {
+    if (Date.now() > deadlineAt) break;
+    const m = queue[i];
+    if (tried.has(m)) continue;
+    tried.add(m);
+    try {
+      const result = await callGeminiOnce({ apiKey, model: m, parts, useThinking: true, useSchema: true });
+      return { ...result, model: m, analysisMode: modeLabel };
+    } catch (err) {
+      lastError = err;
+      if (err.status === 400 && /API key/i.test(err.apiMsg || err.message)) throw err;
+      if (err.status === 400 && /thinking/i.test(err.apiMsg || err.message)) {
+        try {
+          const result = await callGeminiOnce({ apiKey, model: m, parts, useThinking: false, useSchema: true });
+          return { ...result, model: m, analysisMode: modeLabel };
+        } catch (e2) {
+          lastError = e2;
+        }
+      }
+      if (err.status === 404 && queue.length === modelQueue.length) {
+        const found = await discoverAvailableModels(apiKey);
+        for (const fm of found) {
+          if (!tried.has(fm)) queue.push(fm);
+        }
+      }
+    }
+  }
+  throw lastError || new Error('Ningún modelo respondió correctamente.');
+}
+
+// Streaming local video upload endpoint (zero extra deps — works for MP4/WebM/MOV files straight from phone/PC)
+app.post('/api/analyze-upload', checkRateLimit, async (req, res) => {
+  const apiKey = String(req.headers['x-gemini-key'] || '').trim() || process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    return res.status(400).json({ error: 'Falta tu API Key de Google Gemini.' });
+  }
+  const fileName = String(req.query.fileName || 'video.mp4').slice(0, 120);
+  const safeCount = Math.min(20, Math.max(3, parseInt(req.query.clipCount, 10) || 10));
+  const durationRange = String(req.query.durationRange || 'medium');
+  const focus = String(req.query.focus || 'viral');
+  const language = String(req.query.language || 'es');
+  const customInstructions = String(req.query.customInstructions || '').slice(0, 400);
+  const preferredModel = String(req.query.model || 'gemini-3.5-flash-lite').trim().replace(/^models\//, '');
+  const rawType = String(req.headers['content-type'] || 'video/mp4').split(';')[0].trim().toLowerCase();
+  const mimeType = rawType.startsWith('video/') ? rawType : 'video/mp4';
+
+  const contentLength = Number(req.headers['content-length'] || 0);
+  if (contentLength && contentLength > MAX_DIRECT_VIDEO_BYTES) {
+    return res.status(413).json({ error: 'El video supera el límite de 260 MB. Comprímelo o usa Google Drive.' });
+  }
+
+  const tmpDir = path.join(os.tmpdir(), 'corteai-src');
+  fs.mkdirSync(tmpDir, { recursive: true });
+  const tempFilePath = path.join(tmpDir, `${crypto.randomBytes(6).toString('hex')}.mp4`);
+  let geminiFileName = null;
+
+  try {
+    const writer = fs.createWriteStream(tempFilePath);
+    let written = 0;
+    await new Promise((resolve, reject) => {
+      req.on('data', (chunk) => {
+        written += chunk.length;
+        if (written > MAX_DIRECT_VIDEO_BYTES) {
+          req.destroy(new Error('El video supera el límite de 260 MB.'));
+        }
+      });
+      req.on('error', reject);
+      writer.on('error', reject);
+      writer.on('finish', resolve);
+      req.pipe(writer);
+    });
+
+    if (written < 1024) {
+      return res.status(400).json({ error: 'El archivo de video está vacío o no es válido.' });
+    }
+
+    const uploaded = await uploadToGeminiFilesApi(apiKey, tempFilePath, mimeType, fileName);
+    geminiFileName = uploaded.name;
+
+    const prompt = buildClipsPrompt({ clipCount: safeCount, durationRange, focus, language, customInstructions });
+    const outcome = await analyzeGeminiPartsWithQueue({
+      apiKey,
+      preferredModel,
+      parts: [
+        { file_data: { file_uri: uploaded.uri, mime_type: mimeType } },
+        { text: prompt }
+      ],
+      modeLabel: 'local-upload'
+    });
+
+    const videoId = `local_${crypto.createHash('sha1').update(fileName + Date.now()).digest('hex').slice(0, 10)}`;
+    const normalized = normalizeClipsResult(outcome.parsed, videoId, { type: 'local', canonicalUrl: '' });
+    res.json({
+      ok: true,
+      sourceType: 'local',
+      canonicalUrl: '',
+      proxyUrl: null,
+      videoTitle: fileName.replace(/\.(mp4|webm|mov|mkv)$/i, ''),
+      model: outcome.model,
+      analysisMode: outcome.analysisMode,
+      usage: outcome.usage,
+      ...normalized
+    });
+  } catch (err) {
+    res.status(err.status && err.status >= 400 && err.status < 600 ? err.status : 500).json({
+      error: err.apiMsg || err.message || 'No se pudo analizar el video subido.'
+    });
+  } finally {
+    fs.unlink(tempFilePath, () => {});
+    if (geminiFileName) deleteGeminiFile(apiKey, geminiFileName);
+  }
+});
+
+// Create resumable Gemini Files API upload URL for large local videos (>25 MB, avoids Cloud Run 32 MB request limit)
+app.post('/api/upload-session', checkRateLimit, async (req, res) => {
+  const apiKey = String(req.headers['x-gemini-key'] || '').trim() || process.env.GEMINI_API_KEY;
+  if (!apiKey) return res.status(400).json({ error: 'Falta tu API Key de Google Gemini.' });
+  const { fileName = 'video.mp4', mimeType = 'video/mp4', size = 0 } = req.body || {};
+  const safeSize = Math.max(0, Number(size) || 0);
+  if (!safeSize || safeSize > MAX_DIRECT_VIDEO_BYTES) {
+    return res.status(400).json({ error: 'Tamaño de video no válido (máx 260 MB).' });
+  }
+  const safeMime = String(mimeType).startsWith('video/') ? String(mimeType).split(';')[0].trim() : 'video/mp4';
+  try {
+    const startRes = await fetch('https://generativelanguage.googleapis.com/upload/v1beta/files', {
+      method: 'POST',
+      headers: {
+        'x-goog-api-key': apiKey,
+        'X-Goog-Upload-Protocol': 'resumable',
+        'X-Goog-Upload-Command': 'start',
+        'X-Goog-Upload-Header-Content-Length': String(safeSize),
+        'X-Goog-Upload-Header-Content-Type': safeMime,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ file: { display_name: String(fileName).slice(0, 120) } }),
+      signal: AbortSignal.timeout(20_000)
+    });
+    if (!startRes.ok) {
+      return res.status(startRes.status).json({ error: `No se pudo iniciar la subida (HTTP ${startRes.status}).` });
+    }
+    const uploadUrl = startRes.headers.get('x-goog-upload-url');
+    if (!uploadUrl) return res.status(502).json({ error: 'No se recibió URL de subida.' });
+    res.json({ ok: true, uploadUrl, mimeType: safeMime });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Error iniciando subida.' });
+  }
+});
+
+// Analyze an already-uploaded Gemini Files API file URI (from resumable browser upload)
+app.post('/api/analyze-file-uri', checkRateLimit, async (req, res) => {
+  const apiKey = String(req.headers['x-gemini-key'] || '').trim() || process.env.GEMINI_API_KEY;
+  if (!apiKey) return res.status(400).json({ error: 'Falta tu API Key de Google Gemini.' });
+  const {
+    fileUri = '',
+    fileName = 'video.mp4',
+    geminiName = '',
+    mimeType = 'video/mp4',
+    model: requestedModel = 'gemini-3.5-flash-lite',
+    clipCount = 10,
+    durationRange = 'medium',
+    focus = 'viral',
+    language = 'es',
+    customInstructions = ''
+  } = req.body || {};
+
+  if (!String(fileUri).startsWith('https://generativelanguage.googleapis.com/v1beta/files/')) {
+    return res.status(400).json({ error: 'Referencia de video no válida.' });
+  }
+  const safeName = String(geminiName || '').startsWith('files/') ? String(geminiName) : '';
+  const safeMime = String(mimeType).startsWith('video/') ? String(mimeType).split(';')[0].trim() : 'video/mp4';
+
+  try {
+    if (safeName) {
+      const pollStart = Date.now();
+      let state = 'PROCESSING';
+      while (state === 'PROCESSING' && Date.now() - pollStart < 75_000) {
+        const checkRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/${safeName}`, {
+          headers: { 'x-goog-api-key': apiKey },
+          signal: AbortSignal.timeout(15_000)
+        });
+        if (checkRes.ok) {
+          const obj = await checkRes.json();
+          state = obj?.state || 'ACTIVE';
+          if (state === 'FAILED') throw new Error('Gemini no pudo procesar este archivo de video.');
+        } else {
+          break;
+        }
+        if (state === 'PROCESSING') await new Promise((r) => setTimeout(r, 2500));
+      }
+    }
+
+    const prompt = buildClipsPrompt({
+      clipCount: Math.min(20, Math.max(3, parseInt(clipCount, 10) || 10)),
+      durationRange,
+      focus,
+      language,
+      customInstructions: String(customInstructions || '').slice(0, 400)
+    });
+    const preferredModel = String(requestedModel || 'gemini-3.5-flash-lite').trim().replace(/^models\//, '');
+    const outcome = await analyzeGeminiPartsWithQueue({
+      apiKey,
+      preferredModel,
+      parts: [
+        { file_data: { file_uri: fileUri, mime_type: safeMime } },
+        { text: prompt }
+      ],
+      modeLabel: 'local-upload'
+    });
+    const videoId = `local_${crypto.createHash('sha1').update(fileName + Date.now()).digest('hex').slice(0, 10)}`;
+    const normalized = normalizeClipsResult(outcome.parsed, videoId, { type: 'local', canonicalUrl: '' });
+    res.json({
+      ok: true,
+      sourceType: 'local',
+      canonicalUrl: '',
+      proxyUrl: null,
+      videoTitle: String(fileName).replace(/\.(mp4|webm|mov|mkv)$/i, ''),
+      model: outcome.model,
+      analysisMode: outcome.analysisMode,
+      usage: outcome.usage,
+      ...normalized
+    });
+  } catch (err) {
+    res.status(err.status && err.status >= 400 && err.status < 600 ? err.status : 500).json({
+      error: err.apiMsg || err.message || 'No se pudo analizar el video.'
+    });
+  } finally {
+    if (safeName) deleteGeminiFile(apiKey, safeName);
   }
 });
 
